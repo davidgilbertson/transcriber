@@ -230,19 +230,13 @@ _hotkeys: List[HotKeyHook] = []
 
 
 def add_hotkey(
-    combo: str, callback: Callable, suppress_callback: Callable[[], bool] | None = None
+    combo: str,
+    callback: Callable[[], None],
+    release_callback: Callable[[], None] | None = None,
+    suppress_callback: Callable[[], bool] | None = None,
 ) -> HotKeyHook:
     """Register *combo*, return the underlying object and keep a module ref."""
-    hk = HotKeyHook(combo, callback, suppress_callback=suppress_callback)
-    _hotkeys.append(hk)
-    return hk
-
-
-def add_hold_hotkey(
-    combo: str, press_callback: Callable, release_callback: Callable
-) -> HotKeyHook:
-    """Register *combo* as a hold action with press and release callbacks."""
-    hk = HotKeyHook(combo, press_callback, release_callback)
+    hk = HotKeyHook(combo, callback, release_callback=release_callback, suppress_callback=suppress_callback)
     _hotkeys.append(hk)
     return hk
 

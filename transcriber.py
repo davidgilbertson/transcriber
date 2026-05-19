@@ -21,7 +21,6 @@ load_dotenv()
 config = tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 hotkey = config["hotkey"]
 model = config["batch_model"]
-push_to_talk = config["push_to_talk"]
 replacements = config["replacements"].items()
 TRANSCRIPTION_PROMPT = """\
 Use unicode characters where appropriate, like 'CO₂' and '45°'.
@@ -50,10 +49,7 @@ class Transcriber:
         self.pending_enter = False
         self.cancel_transcription = False
 
-        if push_to_talk:
-            kb.add_hold_hotkey(hotkey, self.on_hotkey_down, self.on_hotkey_up)
-        else:
-            kb.add_hotkey(hotkey, self.toggle_recording)
+        kb.add_hotkey(hotkey, self.on_hotkey_down, release_callback=self.on_hotkey_up)
 
     def start_enter_delay(self):
         with self.delayed_input_lock:
@@ -222,12 +218,6 @@ class Transcriber:
         # Log the last recording
         with open(LAST_RECORDING_PATH, "wb") as f:
             f.write(wav_bytes.getbuffer())
-
-    def toggle_recording(self):
-        if not self.rec.recording:
-            self.start()
-        else:
-            self.stop_and_transcribe()
 
 
 root = tk.Tk()
