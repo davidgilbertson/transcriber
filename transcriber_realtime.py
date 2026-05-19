@@ -1,4 +1,6 @@
 # Realtime transcription flow:
+# This was a realtime transcription experiment and is not currently used. It may
+# lag behind transcriber.py behavior; update that main path first.
 # 1. The configured hotkey starts recording, either while held or until pressed again.
 # 2. Recording starts immediately; OpenAI realtime setup happens in the sender thread.
 # 3. Microphone chunks are appended to the realtime input buffer as they arrive.
@@ -26,6 +28,7 @@ config = tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 model = config["realtime_model"]
 hotkey = config["hotkey"]
 push_to_talk = config["push_to_talk"]
+replacements = config["replacements"].items()
 
 
 class TranscriberRealtime:
@@ -41,6 +44,7 @@ class TranscriberRealtime:
         self.recording = False
         self.recording_lock = threading.Lock()
         self.wrote_text = False
+        self.replacements = replacements
 
         if push_to_talk:
             kb.add_hold_hotkey(hotkey, self.start, self.stop)
@@ -55,6 +59,9 @@ class TranscriberRealtime:
             self.audio_queue = queue.Queue()
             self.completed.clear()
             self.wrote_text = False
+            self.replacements = tomllib.loads(
+                Path(__file__).with_name("config.toml").read_text()
+            )["replacements"].items()
             self.recording = True
 
             self.border.show("#F8312F")
@@ -132,6 +139,8 @@ class TranscriberRealtime:
                     self.wrote_text = True
                     text = text.lstrip()
 
+                for old, new in self.replacements:
+                    text = text.replace(old, new)
                 keyboard.write(text)
             elif event.type == "conversation.item.input_audio_transcription.completed":
                 self.completed.set()

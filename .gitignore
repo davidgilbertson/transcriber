@@ -2,6 +2,7 @@
 .private/
 .venv/
 .vscode/
+__pycache__/
 build/
 dist/
 .env

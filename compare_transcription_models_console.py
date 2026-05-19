@@ -14,7 +14,7 @@ from stt import Model, speech_to_text
 
 MODELS: list[Model] = [
     "gpt-4o-mini-transcribe-2025-12-15",
-    # "gpt-4o-transcribe",
+    "gpt-4o-transcribe",
     "mai-transcribe-1",
     # "scribe_v2",
     "stt-async-v4",

@@ -30,6 +30,7 @@ VK_NAMES: dict[str, int] = {
     "win": 0x5B,
     "cmd": 0x5B,
     "esc": 0x1B,
+    "enter": 0x0D,
     "scrolllock": 0x91,
 }
 
@@ -163,45 +164,58 @@ class HotKeyHook:
         combo: str,
         callback: Callable[[], None],
         release_callback: Callable[[], None] | None = None,
+        suppress_callback: Callable[[], bool] | None = None,
     ):
         self.combo_string = combo
         self._combo = {_key_name_to_vk(k) for k in combo.split("+")}
         self._callback = callback
         self._release_callback = release_callback
+        self._suppress_callback = suppress_callback
         self._held: set[int] = set()
         self._active = False
+        self._suppressed_activation = False
         self._thread = _ensure_thread()
         self._thread.register(self)
 
     # Event handler -------------------------------------------------------------
+    def _should_suppress(self) -> bool:
+        if self._suppress_callback is None:
+            return True
+        return self._suppress_callback()
+
     def _handle(self, vk: int, down: bool, up: bool) -> bool:
         if down:
             self._held.add(vk)
         elif up:
             self._held.discard(vk)
 
-        combo_held = self._combo.issubset(self._held)
+        combo_pressed = down and self._held == self._combo
 
         if self._release_callback is not None:
-            if not self._active and combo_held:
+            if not self._active and combo_pressed:
                 self._active = True
                 threading.Timer(0.02, self._callback).start()
-            elif self._active and not combo_held:
+            elif self._active and self._held != self._combo:
                 self._active = False
                 self._held.clear()
                 threading.Timer(0.02, self._release_callback).start()
 
             return self._active and down and vk in self._combo
 
-        if not self._active and combo_held:
+        if not self._active and combo_pressed:
             self._active = True
+            self._suppressed_activation = self._should_suppress()
 
         if self._active and not (self._held & self._combo):
             self._active = False
             self._held.clear()
-            threading.Timer(0.02, self._callback).start()
+            if self._suppressed_activation:
+                threading.Timer(0.02, self._callback).start()
+            self._suppressed_activation = False
 
-        return self._active and down and vk in self._combo
+        return (
+            self._active and down and vk in self._combo and self._suppressed_activation
+        )
 
     # Cleanup -------------------------------------------------------------------
     def close(self) -> None:
@@ -215,9 +229,11 @@ class HotKeyHook:
 _hotkeys: List[HotKeyHook] = []
 
 
-def add_hotkey(combo: str, callback: Callable) -> HotKeyHook:
+def add_hotkey(
+    combo: str, callback: Callable, suppress_callback: Callable[[], bool] | None = None
+) -> HotKeyHook:
     """Register *combo*, return the underlying object and keep a module ref."""
-    hk = HotKeyHook(combo, callback)
+    hk = HotKeyHook(combo, callback, suppress_callback=suppress_callback)
     _hotkeys.append(hk)
     return hk
 

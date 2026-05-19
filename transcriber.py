@@ -1,6 +1,8 @@
 # %%
 import gc
 import json
+import threading
+import time
 import tkinter as tk
 import tomllib
 from pathlib import Path
@@ -20,43 +22,147 @@ config = tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 hotkey = config["hotkey"]
 model = config["batch_model"]
 push_to_talk = config["push_to_talk"]
+replacements = config["replacements"].items()
 TRANSCRIPTION_PROMPT = """\
 Use unicode characters where appropriate, like 'CO₂' and '45°'.
 User is an AI Engineer who uses Python and JavaScript, among other languages. 
+Keywords: uv (Python tool), Trovono (user's project - not 'Travono' or 'Trevono'!), Codex (AI agent)
+For *emphasised* words you can use Markdown formatting.
 Use UK spelling, not US spelling."""
 
 PRIVATE_DIR = Path(".private")
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 LOG_PATH = PRIVATE_DIR / "log.jsonl"
+TAP_MAX_SECONDS = 0.3
 
 
 class Transcriber:
     def __init__(self, root: tk.Tk):
         self.border = Border(root)
         self.rec = Recorder()
+        self.replacements = replacements
+        self.recording_lock = threading.Lock()
+        self.delayed_input_lock = threading.Lock()
+        self.hotkey_pressed_at = 0
+        self.hotkey_started_recording = False
+        self.enter_delay_registered = False
+        self.escape_cancel_registered = False
+        self.pending_enter = False
+        self.cancel_transcription = False
 
         if push_to_talk:
-            kb.add_hold_hotkey(hotkey, self.start, self.stop_and_transcribe)
+            kb.add_hold_hotkey(hotkey, self.on_hotkey_down, self.on_hotkey_up)
         else:
             kb.add_hotkey(hotkey, self.toggle_recording)
 
-    def start(self):
+    def start_enter_delay(self):
+        with self.delayed_input_lock:
+            if self.enter_delay_registered:
+                return
+
+            self.pending_enter = False
+            self.cancel_transcription = False
+            self.enter_delay_registered = True
+            kb.add_hotkey("enter", self.queue_enter, suppress_callback=self.queue_enter)
+
+    def start_escape_cancel(self):
+        with self.delayed_input_lock:
+            if self.escape_cancel_registered:
+                return
+
+            self.escape_cancel_registered = True
+            kb.add_hotkey(
+                "esc",
+                self.cancel_current_transcription,
+                suppress_callback=self.cancel_current_transcription,
+            )
+
+    def stop_delayed_input(self):
+        with self.delayed_input_lock:
+            if not self.enter_delay_registered and not self.escape_cancel_registered:
+                return False
+
+            send_pending_enter = self.pending_enter and not self.cancel_transcription
+            self.pending_enter = False
+            self.cancel_transcription = False
+            if self.enter_delay_registered:
+                self.enter_delay_registered = False
+                kb.remove_hotkey("enter")
+            if self.escape_cancel_registered:
+                self.escape_cancel_registered = False
+                kb.remove_hotkey("esc")
+            return send_pending_enter
+
+    def queue_enter(self):
+        with self.delayed_input_lock:
+            if self.enter_delay_registered and not self.cancel_transcription:
+                self.pending_enter = True
+        return True
+
+    def cancel_current_transcription(self):
+        with self.delayed_input_lock:
+            if not self.escape_cancel_registered:
+                return True
+
+            self.cancel_transcription = True
+            self.pending_enter = False
+
         if self.rec.recording:
+            self.stop()
+            self.stop_delayed_input()
+        else:
+            self.border.hide()
+        return True
+
+    def should_write_transcription(self):
+        with self.delayed_input_lock:
+            return not self.cancel_transcription
+
+    def on_hotkey_down(self):
+        self.hotkey_pressed_at = time.monotonic()
+        self.hotkey_started_recording = not self.rec.recording
+
+        if self.hotkey_started_recording:
+            self.start()
+
+    def on_hotkey_up(self):
+        held_seconds = time.monotonic() - self.hotkey_pressed_at
+
+        if self.hotkey_started_recording and held_seconds < TAP_MAX_SECONDS:
             return
 
-        self.border.show("#F8312F")
+        if held_seconds >= TAP_MAX_SECONDS:
+            self.stop_and_transcribe()
+        else:
+            threading.Timer(
+                TAP_MAX_SECONDS - held_seconds, self.stop_and_transcribe
+            ).start()
 
-        self.rec.start()
+    def start(self):
+        with self.recording_lock:
+            if self.rec.recording:
+                return
+
+            self.replacements = tomllib.loads(
+                Path(__file__).with_name("config.toml").read_text()
+            )["replacements"].items()
+            self.border.show("#F8312F")
+
+            self.rec.start()
+            self.start_enter_delay()
+            self.start_escape_cancel()
 
     def stop(self):
-        if not self.rec.recording:
-            return None
+        with self.recording_lock:
+            if not self.rec.recording:
+                return None
 
-        wav_bytes = self.rec.stop()
-        gc.collect()  # If GC happens during keyboard() methods, it errors, so we force one now (~15ms)
-
-        self.border.hide()
-        return wav_bytes
+            try:
+                wav_bytes = self.rec.stop()
+                gc.collect()  # If GC happens during keyboard() methods, it errors, so we force one now (~15ms)
+                return wav_bytes
+            finally:
+                self.border.hide()
 
     def stop_and_transcribe(self):
         wav_bytes = self.stop()
@@ -66,30 +172,35 @@ class Transcriber:
     def transcribe(self, wav_bytes):
         PRIVATE_DIR.mkdir(exist_ok=True)
         self.border.show("#FFB02E")
+        send_pending_enter = False
 
-        # TODO: Hide the orange border in a finally block so API/keyboard errors
-        # cannot leave it stuck on screen.
-        with stopwatch("Transcription", log=False) as sw:
-            wav_bytes.seek(0)
-            stream = OpenAI().audio.transcriptions.create(
-                model=model,
-                file=("audio.wav", wav_bytes),
-                language="en",
-                response_format="text",
-                prompt=TRANSCRIPTION_PROMPT,
-                stream=True,
-            )
+        try:
+            with stopwatch("Transcription", log=False) as sw:
+                wav_bytes.seek(0)
+                text = (
+                    OpenAI()
+                    .audio.transcriptions.create(
+                        model=model,
+                        file=("audio.wav", wav_bytes),
+                        language="en",
+                        response_format="text",
+                        prompt=TRANSCRIPTION_PROMPT,
+                    )
+                    .strip()
+                    .replace("\n", "⏎")
+                )
+                for old, new in self.replacements:
+                    text = text.replace(old, new)
+                if self.should_write_transcription():
+                    keyboard.write(text)
+                send_pending_enter = self.stop_delayed_input()
+        finally:
+            self.border.hide()
+            if self.enter_delay_registered or self.escape_cancel_registered:
+                self.stop_delayed_input()
 
-            text = ""
-            for event in stream:
-                if event.type == "transcript.text.delta":
-                    delta = event.delta.replace("\n", "⏎")
-                    keyboard.write(delta)
-                    text += delta
-                elif event.type == "transcript.text.done":
-                    text = event.text.strip().replace("\n", "⏎")
-
-        self.border.hide()
+        if send_pending_enter:
+            keyboard.send("enter")
 
         n_frames = sum(len(x) for x in self.rec.frames)
         log_line = json.dumps(

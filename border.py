@@ -21,8 +21,8 @@ class Border:
         - root: the Tk instance managing the mainloop
         """
         self.root = root
-        self.thickness = 10
-        self.alpha = 0.8
+        self.thickness = 48
+        self.alpha = 0.5
         transparent_color = "magenta"
 
         # Hide the main root window (we only want our overlays)
@@ -138,6 +138,10 @@ class Border:
 
     def show(self, color: str):
         """Show the overlay with the specified border color."""
+        # Border calls can come from keyboard/audio worker threads; keep Tk work on its event loop.
+        self.root.after(0, self._show, color)
+
+    def _show(self, color: str):
         monitor_index = self.get_active_monitor_index()
         for index, item in enumerate(self._overlays):
             item["canvas"].itemconfig(item["rect"], outline=color)
@@ -150,6 +154,10 @@ class Border:
 
     def hide(self):
         """Hide the overlay border."""
+        # Border calls can come from keyboard/audio worker threads; keep Tk work on its event loop.
+        self.root.after(0, self._hide)
+
+    def _hide(self):
         for item in self._overlays:
             item["win"].withdraw()
         # self.root.update()
