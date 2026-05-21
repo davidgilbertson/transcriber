@@ -18,14 +18,18 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-config = tomllib.loads(Path(__file__).with_name("config.toml").read_text())
+
+def load_config():
+    return tomllib.loads(Path(__file__).with_name("config.toml").read_text())
+
+
+config = load_config()
 hotkey = config["hotkey"]
-model = config["batch_model"]
-replacements = config["replacements"].items()
+retry_hotkey = config["retry_hotkey"]
 TRANSCRIPTION_PROMPT = """\
 Use unicode characters where appropriate, like 'CO₂' and '45°'.
 User is an AI Engineer who uses Python and JavaScript, among other languages. 
-Keywords: uv (Python tool), Trovono (user's project - not 'Travono' or 'Trevono'!), Codex (AI agent)
+Keywords: uv (Python tool), Trovono, Codex (AI agent)
 For *emphasised* words you can use Markdown formatting.
 Use UK spelling, not US spelling."""
 
@@ -39,7 +43,6 @@ class Transcriber:
     def __init__(self, root: tk.Tk):
         self.border = Border(root)
         self.rec = Recorder()
-        self.replacements = replacements
         self.recording_lock = threading.Lock()
         self.delayed_input_lock = threading.Lock()
         self.hotkey_pressed_at = 0
@@ -48,8 +51,12 @@ class Transcriber:
         self.escape_cancel_registered = False
         self.pending_enter = False
         self.cancel_transcription = False
+        self.last_wav_bytes = None
+        self.transcribing = False
 
         kb.add_hotkey(hotkey, self.on_hotkey_down, release_callback=self.on_hotkey_up)
+        # Register a hotkey to retry transcription using the in-memory audio bytes from the last recording
+        kb.add_hotkey(retry_hotkey, self.retry_transcription)
 
     def start_enter_delay(self):
         with self.delayed_input_lock:
@@ -73,14 +80,17 @@ class Transcriber:
                 suppress_callback=self.cancel_current_transcription,
             )
 
-    def stop_delayed_input(self):
+    def stop_delayed_input(self, clear_cancel_state=True):
         with self.delayed_input_lock:
             if not self.enter_delay_registered and not self.escape_cancel_registered:
+                if clear_cancel_state:
+                    self.cancel_transcription = False
                 return False
 
             send_pending_enter = self.pending_enter and not self.cancel_transcription
             self.pending_enter = False
-            self.cancel_transcription = False
+            if clear_cancel_state:
+                self.cancel_transcription = False
             if self.enter_delay_registered:
                 self.enter_delay_registered = False
                 kb.remove_hotkey("enter")
@@ -107,6 +117,7 @@ class Transcriber:
             self.stop()
             self.stop_delayed_input()
         else:
+            self.stop_delayed_input(clear_cancel_state=False)
             self.border.hide()
         return True
 
@@ -139,9 +150,6 @@ class Transcriber:
             if self.rec.recording:
                 return
 
-            self.replacements = tomllib.loads(
-                Path(__file__).with_name("config.toml").read_text()
-            )["replacements"].items()
             self.border.show("#F8312F")
 
             self.rec.start()
@@ -163,7 +171,24 @@ class Transcriber:
     def stop_and_transcribe(self):
         wav_bytes = self.stop()
         if wav_bytes is not None:
+            self.last_wav_bytes = wav_bytes
+            self.transcribing = True
             self.transcribe(wav_bytes)
+
+    def retry_transcription(self):
+        if self.rec.recording or self.transcribing or self.last_wav_bytes is None:
+            return
+
+        self.transcribing = True
+
+        # Reset cancel states and allow enter/esc controls during retry
+        self.start_enter_delay()
+        self.start_escape_cancel()
+
+        # Run transcription in a background thread to avoid blocking the keyboard hook thread
+        threading.Thread(
+            target=self.transcribe, args=(self.last_wav_bytes,), daemon=True
+        ).start()
 
     def transcribe(self, wav_bytes):
         PRIVATE_DIR.mkdir(exist_ok=True)
@@ -171,6 +196,11 @@ class Transcriber:
         send_pending_enter = False
 
         try:
+            # Load fresh configuration parameters for model and text replacements
+            config = load_config()
+            model = config["batch_model"]
+            replacements = config["replacements"].items()
+
             with stopwatch("Transcription", log=False) as sw:
                 wav_bytes.seek(0)
                 text = (
@@ -185,12 +215,15 @@ class Transcriber:
                     .strip()
                     .replace("\n", "⏎")
                 )
-                for old, new in self.replacements:
+                if text:
+                    text = text[0].upper() + text[1:]
+                for old, new in replacements:
                     text = text.replace(old, new)
                 if self.should_write_transcription():
                     keyboard.write(text)
                 send_pending_enter = self.stop_delayed_input()
         finally:
+            self.transcribing = False
             self.border.hide()
             if self.enter_delay_registered or self.escape_cancel_registered:
                 self.stop_delayed_input()

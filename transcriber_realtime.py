@@ -136,8 +136,10 @@ class TranscriberRealtime:
             if event.type == "conversation.item.input_audio_transcription.delta":
                 text = event.delta
                 if not self.wrote_text:
-                    self.wrote_text = True
                     text = text.lstrip()
+                    if text:
+                        self.wrote_text = True
+                        text = text[0].upper() + text[1:]
 
                 for old, new in self.replacements:
                     text = text.replace(old, new)

@@ -42,6 +42,8 @@ class Transcriber:
             response_format="text",
             prompt="Use unicode characters where appropriate, like 'CO₂' and '45°'.",
         ).strip()
+        if text:
+            text = text[0].upper() + text[1:]
 
         self.controller.tap(kb.Key.backspace)
         self.controller.type(text)
