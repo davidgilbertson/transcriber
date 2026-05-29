@@ -21,7 +21,7 @@ class Border:
         - root: the Tk instance managing the mainloop
         """
         self.root = root
-        self.thickness = 48
+        self.thickness = 32
         self.alpha = 0.5
         transparent_color = "magenta"
 

@@ -152,16 +152,19 @@ class Transcriber:
 
             self.border.show("#F8312F")
 
-            self.rec.start()
-            self.start_enter_delay()
-            self.start_escape_cancel()
+            try:
+                self.rec.start()
+                self.start_enter_delay()
+                self.start_escape_cancel()
+            except Exception:
+                self.border.hide()
 
     def stop(self):
         with self.recording_lock:
-            if not self.rec.recording:
-                return None
-
             try:
+                if not self.rec.recording:
+                    return None
+
                 wav_bytes = self.rec.stop()
                 gc.collect()  # If GC happens during keyboard() methods, it errors, so we force one now (~15ms)
                 return wav_bytes
@@ -174,6 +177,8 @@ class Transcriber:
             self.last_wav_bytes = wav_bytes
             self.transcribing = True
             self.transcribe(wav_bytes)
+        else:
+            self.stop_delayed_input()
 
     def retry_transcription(self):
         if self.rec.recording or self.transcribing or self.last_wav_bytes is None:
