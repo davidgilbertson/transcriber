@@ -16,10 +16,11 @@ MODELS: list[Model] = [
     "gpt-4o-mini-transcribe-2025-12-15",
     "gpt-4o-transcribe",
     "mai-transcribe-1",
+    "mai-transcribe-1.5",
     # "scribe_v2",
-    "stt-async-v4",
-    "chirp_3",
-    "gemini-3-flash-preview",
+    # "stt-async-v4",
+    # "chirp_3",
+    # "gemini-3-flash-preview",
 ]
 
 PRIVATE_DIR = Path(".private")
@@ -39,9 +40,14 @@ MODEL_PRICING: dict[Model, dict[str, str]] = {
         url="https://platform.openai.com/docs/pricing/",
     ),
     "mai-transcribe-1": dict(
-        price="~$0.36/hr",
-        note="Azure says LLM Speech shares Fast Transcription pricing; public page hides exact figure",
-        url="https://azure.microsoft.com/en-us/pricing/details/cognitive-services/speech-services/",
+        price="$0.36/hr",
+        note="Microsoft AI lists MAI-Transcribe-1 pricing at $0.36 per hour of audio",
+        url="https://microsoft.ai/models/mai-transcribe-1-5/",
+    ),
+    "mai-transcribe-1.5": dict(
+        price="$0.36/hr",
+        note="Microsoft AI lists MAI-Transcribe-1.5 pricing at $0.36 per hour of audio",
+        url="https://microsoft.ai/models/mai-transcribe-1-5/",
     ),
     "scribe_v2": dict(
         price="$0.40/hr",

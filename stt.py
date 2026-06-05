@@ -14,6 +14,7 @@ Model = Literal[
     "gpt-4o-mini-transcribe-2025-12-15",
     "gpt-4o-transcribe",
     "mai-transcribe-1",
+    "mai-transcribe-1.5",
     "scribe_v2",
     "stt-async-v4",
     "chirp_3",
@@ -39,7 +40,10 @@ def openai_stt(
     return text
 
 
-def microsoft_stt(wav_bytes: io.BytesIO, model: Literal["mai-transcribe-1"]) -> str:
+def microsoft_stt(
+    wav_bytes: io.BytesIO,
+    model: Literal["mai-transcribe-1", "mai-transcribe-1.5"],
+) -> str:
     api_key = os.environ["AZURE_SPEECH_API_KEY"]
     endpoint = os.environ["AZURE_SPEECH_ENDPOINT"].rstrip("/")
 

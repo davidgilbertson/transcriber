@@ -5,6 +5,8 @@ import threading
 import time
 import tkinter as tk
 import tomllib
+import traceback
+from datetime import datetime
 from pathlib import Path
 
 import kb
@@ -23,9 +25,6 @@ def load_config():
     return tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 
 
-config = load_config()
-hotkey = config["hotkey"]
-retry_hotkey = config["retry_hotkey"]
 TRANSCRIPTION_PROMPT = """\
 Use unicode characters where appropriate, like 'CO₂' and '45°'.
 User is an AI Engineer who uses Python and JavaScript, among other languages. 
@@ -36,7 +35,16 @@ Use UK spelling, not US spelling."""
 PRIVATE_DIR = Path(".private")
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 LOG_PATH = PRIVATE_DIR / "log.jsonl"
+ERROR_LOG_PATH = PRIVATE_DIR / "errors.log"
 TAP_MAX_SECONDS = 0.3
+
+
+def log_error(error: BaseException):
+    PRIVATE_DIR.mkdir(exist_ok=True)
+    with ERROR_LOG_PATH.open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.now().isoformat(timespec='seconds')}\n")
+        f.write("".join(traceback.format_exception(error)))
+        f.write("\n")
 
 
 class Transcriber:
@@ -156,7 +164,8 @@ class Transcriber:
                 self.rec.start()
                 self.start_enter_delay()
                 self.start_escape_cancel()
-            except Exception:
+            except Exception as error:
+                log_error(error)
                 self.border.hide()
 
     def stop(self):
@@ -172,7 +181,13 @@ class Transcriber:
                 self.border.hide()
 
     def stop_and_transcribe(self):
-        wav_bytes = self.stop()
+        try:
+            wav_bytes = self.stop()
+        except Exception as error:
+            log_error(error)
+            self.stop_delayed_input()
+            return
+
         if wav_bytes is not None:
             self.last_wav_bytes = wav_bytes
             self.transcribing = True
@@ -227,41 +242,47 @@ class Transcriber:
                 if self.should_write_transcription():
                     keyboard.write(text)
                 send_pending_enter = self.stop_delayed_input()
+
+            if send_pending_enter:
+                keyboard.send("enter")
+
+            n_frames = sum(len(x) for x in self.rec.frames)
+            log_line = json.dumps(
+                dict(
+                    audio_length_s=n_frames / self.rec.stream.samplerate,
+                    transcribe_time_ms=int(sw.get_time_ms()),
+                    text=text,
+                )
+            )
+
+            # Log the text
+            if not LOG_PATH.exists():
+                LOG_PATH.write_text(log_line)
+            else:
+                log_lines = LOG_PATH.read_text().splitlines()[-499:]  # Truncate
+                log_lines.append(log_line)
+                LOG_PATH.write_text("\n".join(log_lines))
+
+            # Log the last recording
+            with open(LAST_RECORDING_PATH, "wb") as f:
+                f.write(wav_bytes.getbuffer())
+        except Exception as error:
+            log_error(error)
         finally:
             self.transcribing = False
             self.border.hide()
             if self.enter_delay_registered or self.escape_cancel_registered:
                 self.stop_delayed_input()
 
-        if send_pending_enter:
-            keyboard.send("enter")
-
-        n_frames = sum(len(x) for x in self.rec.frames)
-        log_line = json.dumps(
-            dict(
-                audio_length_s=n_frames / self.rec.stream.samplerate,
-                transcribe_time_ms=int(sw.get_time_ms()),
-                text=text,
-            )
-        )
-
-        # Log the text
-        if not LOG_PATH.exists():
-            LOG_PATH.write_text(log_line)
-        else:
-            log_lines = LOG_PATH.read_text().splitlines()[-499:]  # Truncate
-            log_lines.append(log_line)
-            LOG_PATH.write_text("\n".join(log_lines))
-
-        # Log the last recording
-        with open(LAST_RECORDING_PATH, "wb") as f:
-            f.write(wav_bytes.getbuffer())
-
-
-root = tk.Tk()
-transcriber = Transcriber(root)
 
 try:
+    config = load_config()
+    hotkey = config["hotkey"]
+    retry_hotkey = config["retry_hotkey"]
+    root = tk.Tk()
+    transcriber = Transcriber(root)
     root.mainloop()
+except Exception as error:
+    log_error(error)
 finally:
     kb.remove_all_hotkeys()
