@@ -28,6 +28,7 @@ def load_config():
 TRANSCRIPTION_PROMPT = """\
 Use unicode characters where appropriate, like 'CO₂' and '45°'.
 User is an AI Engineer who uses Python and JavaScript, among other languages. 
+I use Claude Code.
 Keywords: uv (Python tool), Trovono, Codex (AI agent)
 For *emphasised* words you can use Markdown formatting.
 Use UK spelling, not US spelling."""
