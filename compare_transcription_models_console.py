@@ -8,67 +8,42 @@ from pathlib import Path
 import threading
 from timeit import default_timer
 
+import numpy as np
+
 from recorder import Recorder
 from stt import Model, speech_to_text
 
 
 MODELS: list[Model] = [
+    "gpt-transcribe",
     "gpt-4o-mini-transcribe-2025-12-15",
     "gpt-4o-transcribe",
-    "mai-transcribe-1",
-    "mai-transcribe-1.5",
+    # "universal-3-5-pro",  # Fine, but slow
+    # "mai-transcribe-1",
+    # "mai-transcribe-1.5",
     # "scribe_v2",
     # "stt-async-v4",
     # "chirp_3",
     # "gemini-3-flash-preview",
 ]
+COMPARE_LAST_RECORDING_ON_START = True
 
 PRIVATE_DIR = Path(".private")
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 RESULTS_PATH = PRIVATE_DIR / "transcription_model_results.json"
 HTML_PATH = PRIVATE_DIR / "transcription_diff_views.html"
 TOKEN_RE = re.compile(r"\w+|[^\w\s]|\s+")
-MODEL_PRICING: dict[Model, dict[str, str]] = {
-    "gpt-4o-mini-transcribe-2025-12-15": dict(
-        price="$0.18/hr",
-        note="OpenAI estimated $0.003/min",
-        url="https://platform.openai.com/docs/pricing/",
-    ),
-    "gpt-4o-transcribe": dict(
-        price="$0.36/hr",
-        note="OpenAI estimated $0.006/min",
-        url="https://platform.openai.com/docs/pricing/",
-    ),
-    "mai-transcribe-1": dict(
-        price="$0.36/hr",
-        note="Microsoft AI lists MAI-Transcribe-1 pricing at $0.36 per hour of audio",
-        url="https://microsoft.ai/models/mai-transcribe-1-5/",
-    ),
-    "mai-transcribe-1.5": dict(
-        price="$0.36/hr",
-        note="Microsoft AI lists MAI-Transcribe-1.5 pricing at $0.36 per hour of audio",
-        url="https://microsoft.ai/models/mai-transcribe-1-5/",
-    ),
-    "scribe_v2": dict(
-        price="$0.40/hr",
-        note="ElevenLabs additional-hour API rate",
-        url="https://elevenlabs.io/pricing/api?price.section=speech_to_text",
-    ),
-    "stt-async-v4": dict(
-        price="~$0.10/hr",
-        note="Soniox async pricing",
-        url="https://soniox.com/pricing/",
-    ),
-    "chirp_3": dict(
-        price="$0.96/hr",
-        note="Google $0.016/min for standard v2 models incl. Chirp",
-        url="https://cloud.google.com/speech-to-text/pricing?hl=en",
-    ),
-    # "gemini-3-flash-preview": dict(
-    #     price="~$0.12/hr + output",
-    #     note="Gemini API audio input at $1/1M tokens; audio is 32 tokens/s",
-    #     url="https://ai.google.dev/gemini-api/docs/pricing",
-    # ),
+MODEL_PRICING: dict[Model, str] = {
+    "gpt-transcribe": "$0.27/hr",
+    "gpt-4o-mini-transcribe-2025-12-15": "$0.18/hr",
+    "gpt-4o-transcribe": "$0.36/hr",
+    "mai-transcribe-1": "$0.36/hr",
+    "mai-transcribe-1.5": "$0.36/hr",
+    "universal-3-5-pro": "$0.21/hr",
+    "scribe_v2": "$0.40/hr",
+    "stt-async-v4": "~$0.10/hr",
+    "chirp_3": "$0.96/hr",
+    # "gemini-3-flash-preview": "~$0.12/hr + output",
 }
 
 recorder = Recorder()
@@ -166,6 +141,66 @@ def get_text(entry: dict) -> str:
     return entry.get("text") or entry.get("error") or ""
 
 
+def estimate_relative_response_times(results: list[dict]) -> dict[str, dict]:
+    informative_runs = []
+    for run in results:
+        timings = {
+            model: entry["response_time_s"]
+            for model, entry in run.items()
+            if model != "recorded_at" and "response_time_s" in entry
+        }
+        if len(timings) >= 2:
+            informative_runs.append(timings)
+
+    if not informative_runs:
+        return {}
+
+    models = sorted({model for run in informative_runs for model in run})
+    reference_model = models[0]
+    fitted_models = [model for model in models if model != reference_model]
+    model_columns = {model: i for i, model in enumerate(fitted_models)}
+    observations = [
+        (run_index, model, response_time_s)
+        for run_index, run in enumerate(informative_runs)
+        for model, response_time_s in run.items()
+    ]
+    design = np.zeros((len(observations), len(informative_runs) + len(fitted_models)))
+    log_response_times = np.empty(len(observations))
+
+    for row, (run_index, model, response_time_s) in enumerate(observations):
+        design[row, run_index] = 1
+        if model != reference_model:
+            design[row, len(informative_runs) + model_columns[model]] = 1
+        log_response_times[row] = np.log(response_time_s)
+
+    coefficients, _, rank, _ = np.linalg.lstsq(design, log_response_times)
+    if rank < design.shape[1]:
+        raise ValueError(
+            "The model subsets do not overlap enough to compare their speeds"
+        )
+
+    model_effects = {reference_model: 0}
+    model_effects.update(
+        {
+            model: coefficients[len(informative_runs) + column]
+            for model, column in model_columns.items()
+        }
+    )
+    run_counts = {
+        model: sum(model in run for run in informative_runs) for model in model_effects
+    }
+    baseline_model = max(run_counts, key=run_counts.get)
+    baseline_effect = model_effects[baseline_model]
+
+    return {
+        model: dict(
+            relative_time=float(np.exp(effect - baseline_effect)),
+            runs=run_counts[model],
+        )
+        for model, effect in model_effects.items()
+    }
+
+
 def write_diff_html(results: list[dict]):
     max_response_time_s = max(
         entry["response_time_s"]
@@ -220,16 +255,37 @@ def write_diff_html(results: list[dict]):
             """
         )
 
-    pricing_rows = "".join(
-        f"""
+    speed_summary = estimate_relative_response_times(results)
+    max_relative_time = max(
+        (summary["relative_time"] for summary in speed_summary.values()), default=1
+    )
+    summary_models = list(MODEL_PRICING)
+    summary_models.extend(
+        model for model in speed_summary if model not in MODEL_PRICING
+    )
+    pricing_rows = []
+    for model in summary_models:
+        price = MODEL_PRICING.get(model)
+        speed = speed_summary.get(model)
+        if speed:
+            speed_cell = f"""
+              <td class="speed">
+                <div>{speed["relative_time"]:.2f}× <span class="sample_count">({speed["runs"]} runs)</span></div>
+                <div class="speed_bar" style="width: {speed["relative_time"] / max_relative_time * 100:.1f}%"></div>
+              </td>
+            """
+        else:
+            speed_cell = '<td class="speed unavailable">No comparison runs</td>'
+
+        pricing_rows.append(
+            f"""
         <tr>
           <td>{html.escape(model)}</td>
-          <td>{html.escape(info["price"])}</td>
-          <td>{html.escape(info["note"])}</td>
+          <td>{html.escape(price) if price else "—"}</td>
+          {speed_cell}
         </tr>
         """
-        for model, info in MODEL_PRICING.items()
-    )
+        )
 
     HTML_PATH.write_text(
         f"""
@@ -282,12 +338,6 @@ def write_diff_html(results: list[dict]):
       font-size: 15px;
     }}
 
-    .pricing p {{
-      margin: 0 0 8px;
-      color: var(--muted);
-      font-size: 13px;
-    }}
-
     .pricing table {{
       width: 100%;
       border-collapse: collapse;
@@ -304,6 +354,21 @@ def write_diff_html(results: list[dict]):
 
     .pricing th {{
       background: #eef2f7;
+    }}
+
+    .speed {{
+      min-width: 190px;
+    }}
+
+    .speed_bar {{
+      height: 4px;
+      margin-top: 4px;
+      background: var(--bar);
+    }}
+
+    .sample_count,
+    .unavailable {{
+      color: var(--muted);
     }}
 
     .run_header {{
@@ -361,18 +426,17 @@ def write_diff_html(results: list[dict]):
 <body>
   <main>
     <section class="pricing">
-      <h2>Approximate Model Pricing</h2>
-      <p>All prices normalized to approximate USD per audio hour. This is intentionally rough so everything fits on one scale.</p>
+      <h2>Model Summary</h2>
       <table>
         <thead>
           <tr>
             <th>Model</th>
             <th>Approx USD / hour</th>
-            <th>Basis</th>
+            <th>Relative response time</th>
           </tr>
         </thead>
         <tbody>
-          {pricing_rows}
+          {''.join(pricing_rows)}
         </tbody>
       </table>
     </section>
@@ -385,5 +449,9 @@ def write_diff_html(results: list[dict]):
     )
 
 
-print("Run start(), then press Enter.")
-print("Or run compare_last_recording().")
+if __name__ == "__main__":
+    if COMPARE_LAST_RECORDING_ON_START:
+        compare_last_recording()
+    else:
+        print("Run start(), then press Enter.")
+        print("Or run compare_last_recording().")

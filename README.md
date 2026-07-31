@@ -42,6 +42,20 @@ There are two Windows entrypoints:
 
 Once running, press the defined shortcut to start recording. Press it again to stop recording. The transcribed text will be inserted at the cursor position.
 
+## Text replacements
+
+You can define replacement terms for things the transcriber consistently gets wrong.
+To do this, create `.private/replacements.toml`, with content in the form:
+
+```toml
+codex = "Codex"
+"example mishearing" = "desired text"
+```
+
+This file is optional and ignored by Git. It is reloaded for every transcription, so changes apply without restarting the application.
+
+To provide a custom transcription prompt, add it as plain text in `.private/transcription_prompt.txt`. The file is optional, and its text is used directly as the transcription prompt.
+
 # Building an executable
 
 To build so it runs with a terminal window (showing the shortcut and feedback):

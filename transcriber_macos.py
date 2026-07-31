@@ -3,6 +3,7 @@ from openai import OpenAI
 from pynput.keyboard import GlobalHotKeys
 from pynput import keyboard as kb
 from recorder import Recorder
+from utils import load_transcription_prompt
 
 
 # Similar logic to transcriber.py, but pynput is less buggy on macOS.
@@ -35,13 +36,16 @@ class Transcriber:
 
     def transcribe(self, wav_bytes):
         self.controller.type("⌛")
-        text = self.oai.audio.transcriptions.create(
+        transcription_request = dict(
             model="gpt-4o-transcribe",
             file=("audio.wav", wav_bytes),
             language="en",
             response_format="text",
-            prompt="Use unicode characters where appropriate, like 'CO₂' and '45°'.",
-        ).strip()
+        )
+        transcription_prompt = load_transcription_prompt()
+        if transcription_prompt is not None:
+            transcription_request["prompt"] = transcription_prompt
+        text = self.oai.audio.transcriptions.create(**transcription_request).strip()
         if text:
             text = text[0].upper() + text[1:]
 

@@ -7,14 +7,17 @@ from typing import Literal
 from urllib import request
 
 from dotenv import load_dotenv
+from utils import load_transcription_prompt
 
 load_dotenv()
 
 Model = Literal[
+    "gpt-transcribe",
     "gpt-4o-mini-transcribe-2025-12-15",
     "gpt-4o-transcribe",
     "mai-transcribe-1",
     "mai-transcribe-1.5",
+    "universal-3-5-pro",
     "scribe_v2",
     "stt-async-v4",
     "chirp_3",
@@ -24,20 +27,30 @@ Model = Literal[
 
 def openai_stt(
     wav_bytes: io.BytesIO,
-    model: Literal["gpt-4o-mini-transcribe-2025-12-15", "gpt-4o-transcribe"],
+    model: Literal[
+        "gpt-transcribe",
+        "gpt-4o-mini-transcribe-2025-12-15",
+        "gpt-4o-transcribe",
+    ],
 ) -> str:
     from openai import OpenAI
 
     wav_bytes.seek(0)
     oai = OpenAI()
-    text = oai.audio.transcriptions.create(
+    transcription_request = dict(
         model=model,
         file=("audio.wav", wav_bytes),
-        language="en",
         response_format="text",
-        prompt="Use unicode characters where appropriate, like 'CO₂' and '45°'. Use UK spelling, not US spelling.",
     )
-    return text
+    # GPT Transcribe silently ignores the singular `language` and takes a list instead.
+    if model == "gpt-transcribe":
+        transcription_request["languages"] = ["en"]
+    else:
+        transcription_request["language"] = "en"
+    transcription_prompt = load_transcription_prompt()
+    if transcription_prompt is not None:
+        transcription_request["prompt"] = transcription_prompt
+    return oai.audio.transcriptions.create(**transcription_request)
 
 
 def microsoft_stt(
@@ -125,6 +138,49 @@ def elevenlabs_stt(wav_bytes: io.BytesIO, model: Literal["scribe_v2"]) -> str:
         payload = json.loads(response.read())
 
     return payload["text"]
+
+
+def assemblyai_stt(wav_bytes: io.BytesIO, model: Literal["universal-3-5-pro"]) -> str:
+    api_key = os.environ["ASSEMBLYAI_API_KEY"]
+    headers = {"Authorization": api_key}
+
+    upload_req = request.Request(
+        url="https://api.assemblyai.com/v2/upload",
+        data=wav_bytes.getvalue(),
+        headers={**headers, "Content-Type": "application/octet-stream"},
+        method="POST",
+    )
+    with request.urlopen(upload_req) as response:
+        audio_url = json.loads(response.read())["upload_url"]
+
+    transcription_req = request.Request(
+        url="https://api.assemblyai.com/v2/transcript",
+        data=json.dumps(
+            dict(
+                audio_url=audio_url,
+                speech_models=[model],
+                language_code="en",
+            )
+        ).encode(),
+        headers={**headers, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with request.urlopen(transcription_req) as response:
+        transcription_id = json.loads(response.read())["id"]
+
+    while True:
+        status_req = request.Request(
+            url=f"https://api.assemblyai.com/v2/transcript/{transcription_id}",
+            headers=headers,
+        )
+        with request.urlopen(status_req) as response:
+            payload = json.loads(response.read())
+
+        if payload["status"] == "completed":
+            return payload["text"]
+        if payload["status"] == "error":
+            raise RuntimeError(payload["error"])
+        time.sleep(1)
 
 
 def soniox_stt(wav_bytes: io.BytesIO, model: Literal["stt-async-v4"]) -> str:
@@ -245,6 +301,8 @@ def speech_to_text(
         text = openai_stt(wav_bytes, model)
     elif model.startswith("mai-"):
         text = microsoft_stt(wav_bytes, model)
+    elif model.startswith("universal-"):
+        text = assemblyai_stt(wav_bytes, model)
     elif model.startswith("scribe"):
         text = elevenlabs_stt(wav_bytes, model)
     elif model.startswith("stt-async"):

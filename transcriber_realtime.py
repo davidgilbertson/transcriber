@@ -22,13 +22,20 @@ from sounddevice import RawInputStream
 import kb
 import volume
 from border import Border
+from utils import load_transcription_prompt
 
 
 config = tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 model = config["realtime_model"]
 hotkey = config["hotkey"]
 push_to_talk = config["push_to_talk"]
-replacements = config["replacements"].items()
+replacements_path = Path(".private") / "replacements.toml"
+
+
+def load_replacements():
+    if not replacements_path.exists():
+        return ()
+    return tomllib.loads(replacements_path.read_text(encoding="utf-8")).items()
 
 
 class TranscriberRealtime:
@@ -44,7 +51,7 @@ class TranscriberRealtime:
         self.recording = False
         self.recording_lock = threading.Lock()
         self.wrote_text = False
-        self.replacements = replacements
+        self.replacements = ()
 
         if push_to_talk:
             kb.add_hold_hotkey(hotkey, self.start, self.stop)
@@ -59,9 +66,7 @@ class TranscriberRealtime:
             self.audio_queue = queue.Queue()
             self.completed.clear()
             self.wrote_text = False
-            self.replacements = tomllib.loads(
-                Path(__file__).with_name("config.toml").read_text()
-            )["replacements"].items()
+            self.replacements = load_replacements()
             self.recording = True
 
             self.border.show("#F8312F")
@@ -93,6 +98,15 @@ class TranscriberRealtime:
         self.audio_queue.put(bytes(indata))
 
     def send_audio(self):
+        transcription_config = dict(
+            model=model,
+            language="en",
+            delay="xhigh",  # "minimal", "low", "medium", "high", "xhigh"
+        )
+        transcription_prompt = load_transcription_prompt()
+        if transcription_prompt is not None:
+            transcription_config["prompt"] = transcription_prompt
+
         with self.client.realtime.connect(
             extra_query=dict(intent="transcription")
         ) as self.connection:
@@ -105,11 +119,7 @@ class TranscriberRealtime:
                     audio=dict(
                         input=dict(
                             format=dict(type="audio/pcm", rate=24_000),
-                            transcription=dict(
-                                model=model,
-                                language="en",
-                                delay="xhigh",  # "minimal", "low", "medium", "high", "xhigh"
-                            ),
+                            transcription=transcription_config,
                             turn_detection=None,
                         )
                     ),

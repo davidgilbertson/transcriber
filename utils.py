@@ -2,7 +2,15 @@ import ctypes
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from time import perf_counter
+
+
+def load_transcription_prompt() -> str | None:
+    path = Path(".private") / "transcription_prompt.txt"
+    if not path.exists():
+        return None
+    return path.read_text(encoding="utf-8")
 
 
 @dataclass

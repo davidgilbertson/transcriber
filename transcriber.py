@@ -1,6 +1,7 @@
 # %%
 import gc
 import json
+import math
 import threading
 import time
 import tkinter as tk
@@ -14,7 +15,7 @@ from recorder import Recorder
 from border import Border
 import keyboard
 from openai import OpenAI
-from utils import stopwatch
+from utils import load_transcription_prompt, stopwatch
 
 from dotenv import load_dotenv
 
@@ -24,20 +25,20 @@ load_dotenv()
 def load_config():
     return tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 
-
-TRANSCRIPTION_PROMPT = """\
-Use unicode characters where appropriate, like 'CO₂' and '45°'.
-User is an AI Engineer who uses Python and JavaScript, among other languages. 
-I use Claude Code.
-Keywords: uv (Python tool), Trovono, Codex (AI agent)
-For *emphasised* words you can use Markdown formatting.
-Use UK spelling, not US spelling."""
-
 PRIVATE_DIR = Path(".private")
+REPLACEMENTS_PATH = PRIVATE_DIR / "replacements.toml"
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
+LAST_RECORDING_LOGPROBS_PATH = PRIVATE_DIR / "last_recording_logprobs.txt"
 LOG_PATH = PRIVATE_DIR / "log.jsonl"
 ERROR_LOG_PATH = PRIVATE_DIR / "errors.log"
 TAP_MAX_SECONDS = 0.3
+CONFIDENCE_WARNING_THRESHOLD = 0.7
+
+
+def load_replacements():
+    if not REPLACEMENTS_PATH.exists():
+        return ()
+    return tomllib.loads(REPLACEMENTS_PATH.read_text(encoding="utf-8")).items()
 
 
 def log_error(error: BaseException):
@@ -217,25 +218,70 @@ class Transcriber:
         send_pending_enter = False
 
         try:
-            # Load fresh configuration parameters for model and text replacements
+            # Load these for every transcription so edits apply without a restart.
             config = load_config()
             model = config["batch_model"]
-            replacements = config["replacements"].items()
+            replacements = load_replacements()
 
             with stopwatch("Transcription", log=False) as sw:
                 wav_bytes.seek(0)
-                text = (
-                    OpenAI()
-                    .audio.transcriptions.create(
-                        model=model,
-                        file=("audio.wav", wav_bytes),
-                        language="en",
-                        response_format="text",
-                        prompt=TRANSCRIPTION_PROMPT,
-                    )
-                    .strip()
-                    .replace("\n", "⏎")
+                transcription_request = dict(
+                    model=model,
+                    file=("audio.wav", wav_bytes),
+                    # The API rejects include=logprobs unless response_format is "json".
+                    response_format="json",
+                    include=["logprobs"],
                 )
+                # GPT Transcribe silently ignores the singular `language` and takes a list instead.
+                if model == "gpt-transcribe":
+                    transcription_request["languages"] = ["en"]
+                else:
+                    transcription_request["language"] = "en"
+                transcription_prompt = load_transcription_prompt()
+                if transcription_prompt is not None:
+                    transcription_request["prompt"] = transcription_prompt
+                transcription = OpenAI().audio.transcriptions.create(
+                    **transcription_request
+                )
+
+                text_parts = []
+                confidence_log_lines = []
+                low_confidence_run = False
+                low_confidence_character_count = 0
+                for token_index, token in enumerate(transcription.logprobs):
+                    confidence = math.exp(token.logprob)
+                    displayed_token = (
+                        token.token.replace("\r", "\\r")
+                        .replace("\n", "\\n")
+                        .replace("\t", "\\t")
+                        .lstrip(" ")
+                    )
+                    confidence_bar = "█" * round(20 * confidence)
+                    confidence_log_lines.append(
+                        f"{100 * confidence:3.0f}  {confidence_bar:<20}  {displayed_token}"
+                    )
+
+                    is_low_confidence = (
+                        token_index > 0  # First token is often low confidence but correct
+                        and token.token.strip().casefold() != "ok"  # Model dithers ok/okay
+                        and confidence < CONFIDENCE_WARNING_THRESHOLD
+                    )
+                    if is_low_confidence:
+                        low_confidence_character_count += len(token.token.strip())
+                    elif low_confidence_run:
+                        if low_confidence_character_count > 1:
+                            text_parts.append("⚠️")
+                        low_confidence_character_count = 0
+                    text_parts.append(token.token)
+                    low_confidence_run = is_low_confidence
+                if low_confidence_run and low_confidence_character_count > 1:
+                    text_parts.append("⚠️")
+
+                LAST_RECORDING_LOGPROBS_PATH.write_text(
+                    "\n".join(confidence_log_lines), encoding="utf-8"
+                )
+
+                text = "".join(text_parts).strip().replace("\n", "⏎")
                 if text:
                     text = text[0].upper() + text[1:]
                 for old, new in replacements:
