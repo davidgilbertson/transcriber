@@ -9,15 +9,16 @@ import threading
 from timeit import default_timer
 
 import numpy as np
+from openai import OpenAI
 
 from recorder import Recorder
-from stt import Model, speech_to_text
+from tools.stt import Model, speech_to_text
 
 
 MODELS: list[Model] = [
-    "gpt-transcribe",
-    "gpt-4o-mini-transcribe-2025-12-15",
     "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe-2025-12-15",
+    "gpt-transcribe",
     # "universal-3-5-pro",  # Fine, but slow
     # "mai-transcribe-1",
     # "mai-transcribe-1.5",
@@ -28,7 +29,7 @@ MODELS: list[Model] = [
 ]
 COMPARE_LAST_RECORDING_ON_START = True
 
-PRIVATE_DIR = Path(".private")
+PRIVATE_DIR = Path(__file__).parent.parent / ".private"
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 RESULTS_PATH = PRIVATE_DIR / "transcription_model_results.json"
 HTML_PATH = PRIVATE_DIR / "transcription_diff_views.html"
@@ -74,6 +75,11 @@ def compare_last_recording():
 def compare_wav_bytes(audio_bytes: bytes):
     PRIVATE_DIR.mkdir(exist_ok=True)
     result = dict(recorded_at=datetime.now().isoformat(timespec="seconds"))
+
+    # Without this the first OpenAI model wears ~0.5s of DNS and TLS handshake that the
+    # others don't, which is not a cost the long-running transcriber pays. Listing models
+    # is free and hits the same host, so it primes the connection without billed audio.
+    OpenAI().models.list()
 
     for model in MODELS:
         print(f"> Calling {model}...")

@@ -2,6 +2,7 @@
 import gc
 import json
 import math
+import re
 import threading
 import time
 import tkinter as tk
@@ -25,7 +26,8 @@ load_dotenv()
 def load_config():
     return tomllib.loads(Path(__file__).with_name("config.toml").read_text())
 
-PRIVATE_DIR = Path(".private")
+
+PRIVATE_DIR = Path(__file__).parent / ".private"
 REPLACEMENTS_PATH = PRIVATE_DIR / "replacements.toml"
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 LAST_RECORDING_LOGPROBS_PATH = PRIVATE_DIR / "last_recording_logprobs.txt"
@@ -33,12 +35,66 @@ LOG_PATH = PRIVATE_DIR / "log.jsonl"
 ERROR_LOG_PATH = PRIVATE_DIR / "errors.log"
 TAP_MAX_SECONDS = 0.3
 CONFIDENCE_WARNING_THRESHOLD = 0.7
+CONFIDENCE_WARNING = "⚠️"
 
 
 def load_replacements():
     if not REPLACEMENTS_PATH.exists():
         return ()
     return tomllib.loads(REPLACEMENTS_PATH.read_text(encoding="utf-8")).items()
+
+
+def is_confidence_warning_exempt(token_index: int, token: str) -> bool:
+    # The first token is often low confidence but correct.
+    if token_index == 0:
+        return True
+
+    token = token.lstrip(" ").lower()
+
+    # The model often dithers between "ok" and "okay".
+    if token == "ok":
+        return True
+
+    # "Or" is often correct despite a low confidence score.
+    if token == "or":
+        return True
+
+    # Python has no built-in collection of English number words. These are the
+    # common standalone forms likely to receive an unreliable confidence score.
+    number_words = (
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+    )
+    if token in number_words:
+        return True
+
+    # Numeric tokens such as "7" are exempt, without assuming they contain punctuation.
+    return token.isdigit()
+
+
+def apply_replacement(text: str, old: str, new: str) -> str:
+    # A replacement confirms that its matched text is acceptable. Match through warning
+    # markers within that text and consume a warning immediately after it, while leaving
+    # warnings elsewhere untouched.
+    optional_warning = f"(?:{re.escape(CONFIDENCE_WARNING)})?"
+    pattern = optional_warning.join(re.escape(character) for character in old)
+    return re.sub(pattern + optional_warning, lambda _: new, text)
 
 
 def log_error(error: BaseException):
@@ -248,44 +304,46 @@ class Transcriber:
                 confidence_log_lines = []
                 low_confidence_run = False
                 low_confidence_character_count = 0
-                for token_index, token in enumerate(transcription.logprobs):
+                # A recording with no speech in it (e.g. a stray hotkey tap) comes back
+                # with logprobs=None and text="", so there is nothing to iterate.
+                for token_index, token in enumerate(transcription.logprobs or ()):
                     confidence = math.exp(token.logprob)
-                    displayed_token = (
-                        token.token.replace("\r", "\\r")
-                        .replace("\n", "\\n")
-                        .replace("\t", "\\t")
-                        .lstrip(" ")
+                    displayed_token = token.token.replace("\r", "\\r").replace(
+                        "\n", "\\n"
                     )
                     confidence_bar = "█" * round(20 * confidence)
                     confidence_log_lines.append(
-                        f"{100 * confidence:3.0f}  {confidence_bar:<20}  {displayed_token}"
+                        f"{100 * confidence:3.0f} {confidence_bar:<20}{displayed_token}"
                     )
 
                     is_low_confidence = (
-                        token_index > 0  # First token is often low confidence but correct
-                        and token.token.strip().casefold() != "ok"  # Model dithers ok/okay
+                        not is_confidence_warning_exempt(token_index, token.token)
                         and confidence < CONFIDENCE_WARNING_THRESHOLD
                     )
                     if is_low_confidence:
                         low_confidence_character_count += len(token.token.strip())
                     elif low_confidence_run:
                         if low_confidence_character_count > 1:
-                            text_parts.append("⚠️")
+                            text_parts.append(CONFIDENCE_WARNING)
                         low_confidence_character_count = 0
                     text_parts.append(token.token)
                     low_confidence_run = is_low_confidence
                 if low_confidence_run and low_confidence_character_count > 1:
-                    text_parts.append("⚠️")
+                    text_parts.append(CONFIDENCE_WARNING)
 
                 LAST_RECORDING_LOGPROBS_PATH.write_text(
                     "\n".join(confidence_log_lines), encoding="utf-8"
                 )
 
-                text = "".join(text_parts).strip().replace("\n", "⏎")
+                text = (
+                    ("".join(text_parts) or transcription.text)
+                    .strip()
+                    .replace("\n", "⏎")
+                )
                 if text:
                     text = text[0].upper() + text[1:]
                 for old, new in replacements:
-                    text = text.replace(old, new)
+                    text = apply_replacement(text, old, new)
                 if self.should_write_transcription():
                     keyboard.write(text)
                 send_pending_enter = self.stop_delayed_input()

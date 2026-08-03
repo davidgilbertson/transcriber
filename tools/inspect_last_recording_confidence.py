@@ -9,7 +9,7 @@ from utils import load_transcription_prompt
 
 load_dotenv()
 
-project_dir = Path(__file__).parent
+project_dir = Path(__file__).parent.parent
 config = tomllib.loads((project_dir / "config.toml").read_text())
 
 with (project_dir / ".private" / "last_recording.wav").open("rb") as audio_file:

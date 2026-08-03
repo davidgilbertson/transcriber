@@ -7,6 +7,12 @@ from typing import Literal
 from urllib import request
 
 from dotenv import load_dotenv
+from google import genai
+from google.api_core.client_options import ClientOptions
+from google.cloud.speech_v2 import SpeechClient
+from google.cloud.speech_v2.types import cloud_speech
+from google.genai import types
+from openai import OpenAI
 from utils import load_transcription_prompt
 
 load_dotenv()
@@ -33,8 +39,6 @@ def openai_stt(
         "gpt-4o-transcribe",
     ],
 ) -> str:
-    from openai import OpenAI
-
     wav_bytes.seek(0)
     oai = OpenAI()
     transcription_request = dict(
@@ -251,10 +255,6 @@ def soniox_stt(wav_bytes: io.BytesIO, model: Literal["stt-async-v4"]) -> str:
 
 
 def google_stt(wav_bytes: io.BytesIO, model: Literal["chirp_3"]) -> str:
-    from google.api_core.client_options import ClientOptions
-    from google.cloud.speech_v2 import SpeechClient
-    from google.cloud.speech_v2.types import cloud_speech
-
     client = SpeechClient(
         client_options=ClientOptions(
             api_endpoint="asia-northeast1-speech.googleapis.com"
@@ -276,9 +276,6 @@ def google_stt(wav_bytes: io.BytesIO, model: Literal["chirp_3"]) -> str:
 
 
 def gemini_stt(wav_bytes: io.BytesIO, model: Literal["gemini-3-flash-preview"]) -> str:
-    from google import genai
-    from google.genai import types
-
     client = genai.Client()
     response = client.models.generate_content(
         model=model,

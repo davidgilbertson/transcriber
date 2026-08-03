@@ -7,7 +7,7 @@ from time import perf_counter
 
 
 def load_transcription_prompt() -> str | None:
-    path = Path(".private") / "transcription_prompt.txt"
+    path = Path(__file__).parent / ".private" / "transcription_prompt.txt"
     if not path.exists():
         return None
     return path.read_text(encoding="utf-8")
