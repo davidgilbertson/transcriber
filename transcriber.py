@@ -59,6 +59,10 @@ def is_confidence_warning_exempt(token_index: int, token: str) -> bool:
     if token == "or":
         return True
 
+    # A name the model is unsure of, but usually gets right.
+    if token == "everett":
+        return True
+
     # Python has no built-in collection of English number words. These are the
     # common standalone forms likely to receive an unreliable confidence score.
     number_words = (
