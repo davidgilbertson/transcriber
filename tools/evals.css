@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light;
+  font: 15px/1.45 "Segoe UI", sans-serif;
+  color: #0f172a;
+  background: #f8fafc;
+}
+body { margin: 0; padding: 20px; }
+main { max-width: 2400px; margin-inline: auto; }
+h1 { font-size: 22px; margin: 0 0 16px; }
+h2 { font-size: 15px; margin: 0; }
+p { margin-block: 8px 14px; }
+.run, .summary { margin-bottom: 16px; border: 1px solid #dbe4ee; background: white; }
+.summary { padding: 10px 14px; overflow-x: auto; }
+.cost-note { margin: 8px 0 0; color: #64748b; font-size: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+th, td { padding: 7px 10px; border: 1px solid #dbe4ee; text-align: left; }
+.metric-column { width: 25%; }
+th, .run-header { background: #eef2f7; }
+.run-header { padding: 10px 14px; overflow-wrap: anywhere; }
+.row { display: grid; grid-template-columns: 290px minmax(0, 1fr); border-top: 1px solid #dbe4ee; }
+.correct { background: #e0f2fe; }
+.meta { padding: 9px 12px; border-right: 1px solid #dbe4ee; overflow-wrap: anywhere; }
+.name { font-weight: 600; }
+#status { color: #475569; }
+.text { padding: 9px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.metrics { display: grid; gap: 5px; margin-top: 8px; }
+.metric { display: grid; grid-template-columns: minmax(36px, 1fr) 6ch; align-items: center; gap: 10px; font-size: 12px; }
+.metric.labeled { grid-template-columns: 34px minmax(36px, 1fr) 6ch; }
+.metric-label { color: #475569; white-space: nowrap; }
+.metric-value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+.metric-track { height: 5px; border-radius: 3px; background: #eef1f5; overflow: clip; }
+.metric-fill { height: 100%; border-radius: inherit; background: var(--metric-color); }
+.metric.errors { --metric-color: #8861bb; }
+.metric.duration { --metric-color: #248c94; }
+.summary .metric { font-size: 13px; }
+mark { background: #fde68a; color: inherit; }
+del { background: #fee2e2; color: #991b1b; }
+mark.ignored, del.ignored { background: #dbeafe; color: #1e40af; }
+.legend { font-size: 13px; color: #475569; }
+#status.error { color: #991b1b; white-space: pre-wrap; }
+@media (max-width: 600px) {
+  body { padding: 10px; }
+  .row { grid-template-columns: minmax(0, 1fr); }
+  .meta { border-right: 0; }
+  .summary table { min-width: 640px; }
+}

@@ -1,5 +1,4 @@
 hotkey = "scrolllock"
-retry_hotkey = "ctrl+shift+scrolllock"
 batch_model = "gpt-transcribe"
 #batch_model = "gpt-4o-transcribe"
 #batch_model = "gpt-4o-mini-transcribe-2025-12-15"

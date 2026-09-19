@@ -1,44 +1,185 @@
-import ctypes
-import threading
-from typing import Callable, Final, Set, List
+"""Global single-key hotkeys via a Windows low-level keyboard hook.
 
-# ---------------------------------------------------------------------------
-# Win32 constants
-# ---------------------------------------------------------------------------
+A hotkey fires once per physical press, on the key going down. Nothing reports a
+release, so a caller that wants a start and a stop presses the key twice.
+
+Callbacks run on a worker thread. Windows passes an event through untouched if a
+hook is slow to return (see LowLevelHooksTimeout), so nothing slow can happen on
+the hook thread.
+"""
+
+import ctypes
+import ctypes.wintypes
+import queue
+import threading
+import traceback
+from typing import Callable, Final
+
 WH_KEYBOARD_LL: Final = 13
 WM_KEYDOWN: Final = 0x0100
 WM_KEYUP: Final = 0x0101
 WM_SYSKEYDOWN: Final = 0x0104
 WM_SYSKEYUP: Final = 0x0105
 WM_QUIT: Final = 0x0012
-LLKHF_INJECTED: Final = 0x00000010  # event came from SendInput / keybd_event
 
-# Map generic modifiers → left/right variants
-_MOD_VARIANTS: dict[int, set[int]] = {
-    0x11: {0xA2, 0xA3},  # CTRL
-    0x12: {0xA4, 0xA5},  # ALT
-    0x10: {0xA0, 0xA1},  # SHIFT
-    0x5B: {0x5B, 0x5C},  # WIN
-}
-_ALIAS_TO_GENERIC = {vk: gen for gen, vs in _MOD_VARIANTS.items() for vk in vs}
-
-# Human‑readable names → generic VKs
 VK_NAMES: dict[str, int] = {
-    "ctrl": 0x11,
-    "alt": 0x12,
-    "shift": 0x10,
-    "win": 0x5B,
-    "cmd": 0x5B,
     "esc": 0x1B,
     "enter": 0x0D,
     "scrolllock": 0x91,
+    # F1 is 0x70, and the rest follow on from it up to F24.
+    **{f"f{number}": 0x6F + number for number in range(1, 25)},
 }
 
 user32 = ctypes.windll.user32  # type: ignore[attr-defined]
 _kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
 
+
+def _key_name_to_vk(name: str) -> int:
+    """Translate a key name to a virtual-key code.
+
+    Parameters
+    ----------
+    name : str
+        A name from VK_NAMES ('esc', 'scrolllock', 'f13'), or a single character.
+
+    Raises
+    ------
+    ValueError
+        If the name is neither.
+    """
+    name = name.lower()
+    if name in VK_NAMES:
+        return VK_NAMES[name]
+    vk = user32.VkKeyScanW(ord(name))
+    if vk == -1:
+        raise ValueError(f"Unrecognised key: {name}")
+    return vk & 0xFF
+
+
 # ---------------------------------------------------------------------------
-# C types
+# Callbacks, run on their own thread
+# ---------------------------------------------------------------------------
+
+_callback_queue: queue.Queue = queue.Queue()
+_callback_worker_started = False
+
+
+def _run_callbacks():
+    while True:
+        callback = _callback_queue.get()
+        try:
+            callback()
+        except Exception:
+            # Letting this escape would kill the worker, and every later hotkey
+            # would then silently stop firing.
+            traceback.print_exc()
+        finally:
+            _callback_queue.task_done()
+
+
+def _ensure_callback_worker():
+    """Start the one and only callback thread.
+
+    One, not a pool: callbacks then run one at a time in the order their key
+    events arrived, and state a callback writes is written by a single thread.
+    """
+    global _callback_worker_started
+    if not _callback_worker_started:
+        _callback_worker_started = True
+        threading.Thread(target=_run_callbacks, daemon=True).start()
+
+
+def wait_for_callbacks():
+    """Block until every queued callback has run."""
+    _callback_queue.join()
+
+
+# ---------------------------------------------------------------------------
+# Hotkeys
+# ---------------------------------------------------------------------------
+
+# Keys that are down and belong to a hotkey. This answers both questions the
+# module has to answer: a further key-down for one of these is an auto-repeat, and
+# every event for one of these is suppressed, including after the hotkey itself
+# has been unregistered. Keys with no hotkey are never recorded.
+_held_keys: set[int] = set()
+
+_hotkeys: list["Hotkey"] = []
+
+
+class Hotkey:
+    def __init__(self, key: str, callback: Callable[[], None]):
+        self.key = key
+        self.vk = _key_name_to_vk(key)
+        self.callback = callback
+
+
+def handle_event(vk: int, down: bool) -> bool:
+    """Handle one key event, firing any hotkey on that key.
+
+    This is the whole of the behaviour; the OS hook is only a way to call it.
+
+    Parameters
+    ----------
+    vk : int
+        Virtual-key code.
+    down : bool
+        True for a key-down, False for a key-up.
+
+    Returns
+    -------
+    bool
+        True if the event should be suppressed instead of passed on to Windows.
+    """
+    if not down:
+        if vk not in _held_keys:
+            return False
+        _held_keys.discard(vk)
+        return True
+
+    # Holding a key repeats the key-down with no key-up between, and a repeat is
+    # identical to a fresh press, so one physical press fires a hotkey once
+    # however long it is held.
+    if vk in _held_keys:
+        return True
+
+    # Snapshot, because a callback may add or remove hotkeys on the worker thread.
+    for hotkey in tuple(_hotkeys):
+        if hotkey.vk == vk:
+            _held_keys.add(vk)
+            _callback_queue.put(hotkey.callback)
+    return vk in _held_keys
+
+
+def add_hotkey(key: str, callback: Callable[[], None]) -> Hotkey:
+    """Register a hotkey.
+
+    Parameters
+    ----------
+    key : str
+        A single key name, such as "esc" or "scrolllock".
+    callback : callable
+        Called once each time the key goes down.
+    """
+    _ensure_callback_worker()
+    hotkey = Hotkey(key, callback)
+    _hotkeys.append(hotkey)
+    return hotkey
+
+
+def remove_hotkey(key: str):
+    """Unregister every hotkey on this key."""
+    _hotkeys[:] = [hotkey for hotkey in _hotkeys if hotkey.key != key]
+
+
+def remove_all_hotkeys():
+    """Unregister everything and forget which keys are held."""
+    _hotkeys.clear()
+    _held_keys.clear()
+
+
+# ---------------------------------------------------------------------------
+# The Windows hook
 # ---------------------------------------------------------------------------
 
 
@@ -56,230 +197,71 @@ LowLevelProc = ctypes.WINFUNCTYPE(
     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(KBDLLHOOKSTRUCT)
 )
 
-VkKeyScanW = user32.VkKeyScanW
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _key_name_to_vk(name: str) -> int:
-    """Translate human key name (‘a’, ‘ctrl’) → virtual‑key code."""
-    name = name.lower()
-    if name in VK_NAMES:
-        return VK_NAMES[name]
-    vk = VkKeyScanW(ord(name))
-    if vk == -1:
-        raise ValueError(f"Unrecognised key: {name}")
-    return vk & 0xFF
-
-
-# ---------------------------------------------------------------------------
-# Hook thread
-# ---------------------------------------------------------------------------
-
 
 class _HookThread(threading.Thread):
-    """Runs the message loop and dispatches events to registered instances."""
-
     def __init__(self):
         super().__init__(daemon=True)
-        self._instances: Set["HotKeyHook"] = set()
-        self._stop_evt = threading.Event()
-        self._hook: int | None = None
+        self._hook = None
 
-    # Registration helpers ------------------------------------------------------
-    def register(self, inst: "HotKeyHook") -> None:
-        self._instances.add(inst)
-
-    def unregister(self, inst: "HotKeyHook") -> None:
-        self._instances.discard(inst)
-        if not self._instances:
-            self._stop_evt.set()
-            user32.PostThreadMessageW(self.ident, WM_QUIT, 0, 0)  # type: ignore[arg-type]
-
-    # Thread main ----------------------------------------------------------------
-    def run(self) -> None:  # noqa: D401
+    def run(self):
         proc = LowLevelProc(self._callback)
+        self._proc_ref = proc  # keep it alive for as long as the hook is installed
         self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, proc, 0, 0)
         if not self._hook:
             raise OSError(_kernel32.GetLastError())
-        self._proc_ref = proc  # prevent GC
 
         msg = ctypes.wintypes.MSG()
-        while not self._stop_evt.is_set() and user32.GetMessageW(
-            ctypes.byref(msg), 0, 0, 0
-        ):
-            user32.TranslateMessage(ctypes.byref(msg))
+        while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0):
             user32.DispatchMessageW(ctypes.byref(msg))
 
         user32.UnhookWindowsHookEx(self._hook)
-        self._hook = None
 
-    # Low‑level callback ---------------------------------------------------------
-    def _callback(self, nCode: int, wParam: int, lParam):  # noqa: N802, ANN001
-        if nCode == 0:  # HC_ACTION
-            kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-            # TODO: We used to ignore injected events here because keyboard.write()
-            # and terminal focus may have caused weird behavior. I don't think it's
-            # necessary now, and Logitech mouse shortcuts arrive as injected events.
-            # If injected-key issues come back, uncomment this guard.
-            # if kb.flags & LLKHF_INJECTED:
-            #     return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
-
-            vk = _ALIAS_TO_GENERIC.get(kb.vkCode, kb.vkCode)
-            down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)
-            up = wParam in (WM_KEYUP, WM_SYSKEYUP)
-
-            swallow = False
-            for inst in tuple(self._instances):
-                swallow |= inst._handle(vk, down, up)
-            if swallow:
+    def _callback(self, n_code, w_param, l_param):
+        """Win32 hook procedure. Returning 1 stops the event reaching anything else."""
+        if n_code == 0 and w_param in (
+            WM_KEYDOWN,
+            WM_SYSKEYDOWN,
+            WM_KEYUP,
+            WM_SYSKEYUP,
+        ):
+            event = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+            down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
+            if handle_event(event.vkCode, down):
                 return 1
-        return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
+        return user32.CallNextHookEx(self._hook, n_code, w_param, l_param)
 
 
-# Singleton hook thread --------------------------------------------------------
 _hook_thread: _HookThread | None = None
 
 
-def _ensure_thread() -> _HookThread:
-    global _hook_thread  # noqa: PLW0603
-    if _hook_thread is None or not _hook_thread.is_alive():
-        _hook_thread = _HookThread()
-        _hook_thread.start()
-    return _hook_thread
+def start():
+    """Install the keyboard hook, so that real key presses reach handle_event.
+
+    Separate from add_hotkey because the hook is process-wide while hotkeys come
+    and go at runtime; registering one shouldn't decide whether it is installed.
+    """
+    global _hook_thread
+    _ensure_callback_worker()
+    _hook_thread = _HookThread()
+    _hook_thread.start()
 
 
-# ---------------------------------------------------------------------------
-# Core class
-# ---------------------------------------------------------------------------
+def stop():
+    """Uninstall the keyboard hook."""
+    global _hook_thread
+    if _hook_thread is not None:
+        user32.PostThreadMessageW(_hook_thread.ident, WM_QUIT, 0, 0)
+        _hook_thread = None
 
 
-class HotKeyHook:
-    """Internal object representing a registered global hot‑key."""
-
-    def __init__(
-        self,
-        combo: str,
-        callback: Callable[[], None],
-        release_callback: Callable[[], None] | None = None,
-        suppress_callback: Callable[[], bool] | None = None,
-    ):
-        self.combo_string = combo
-        self._combo = {_key_name_to_vk(k) for k in combo.split("+")}
-        self._callback = callback
-        self._release_callback = release_callback
-        self._suppress_callback = suppress_callback
-        self._held: set[int] = set()
-        self._active = False
-        self._suppressed_activation = False
-        self._thread = _ensure_thread()
-        self._thread.register(self)
-
-    # Event handler -------------------------------------------------------------
-    def _should_suppress(self) -> bool:
-        if self._suppress_callback is None:
-            return True
-        return self._suppress_callback()
-
-    def _handle(self, vk: int, down: bool, up: bool) -> bool:
-        if down:
-            self._held.add(vk)
-        elif up:
-            self._held.discard(vk)
-
-        combo_pressed = down and self._held == self._combo
-
-        if self._release_callback is not None:
-            if not self._active and combo_pressed:
-                self._active = True
-                threading.Timer(0.02, self._callback).start()
-            elif self._active and self._held != self._combo:
-                self._active = False
-                self._held.clear()
-                threading.Timer(0.02, self._release_callback).start()
-
-            return self._active and down and vk in self._combo
-
-        if not self._active and combo_pressed:
-            self._active = True
-            self._suppressed_activation = self._should_suppress()
-
-        if self._active and not (self._held & self._combo):
-            self._active = False
-            self._held.clear()
-            if self._suppressed_activation:
-                threading.Timer(0.02, self._callback).start()
-            self._suppressed_activation = False
-
-        return (
-            self._active and down and vk in self._combo and self._suppressed_activation
-        )
-
-    # Cleanup -------------------------------------------------------------------
-    def close(self) -> None:
-        self._thread.unregister(self)
-
-
-# ---------------------------------------------------------------------------
-# Module‑level public helpers
-# ---------------------------------------------------------------------------
-
-_hotkeys: List[HotKeyHook] = []
-
-
-def add_hotkey(
-    combo: str,
-    callback: Callable[[], None],
-    release_callback: Callable[[], None] | None = None,
-    suppress_callback: Callable[[], bool] | None = None,
-) -> HotKeyHook:
-    """Register *combo*, return the underlying object and keep a module ref."""
-    hk = HotKeyHook(combo, callback, release_callback=release_callback, suppress_callback=suppress_callback)
-    _hotkeys.append(hk)
-    return hk
-
-
-def remove_hotkey(combo: str):
-    """Remove hotkey by combo from _hotkeys list."""
-    to_close = []
-    to_keep = []
-    for hk in _hotkeys:
-        if hk.combo_string == combo:
-            to_close.append(hk)
-        else:
-            to_keep.append(hk)
-
-    for hk in to_close:
-        hk.close()
-
-    _hotkeys[:] = to_keep
-
-
-def remove_all_hotkeys() -> None:
-    """Unregister every hot‑key added via :pyfunc:`add_hotkey`."""
-    while _hotkeys:
-        _hotkeys.pop().close()
-
-
-def wait():
-    while True:
-        threading.Event().wait(1)
-
-
-# ---------------------------------------------------------------------------
-# Demo
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    import keyboard
+    add_hotkey("f13", lambda: print("F13"))
+    start()
 
-    add_hotkey("ctrl+alt+shift+q", lambda: keyboard.write("Hello"))
-    add_hotkey("esc", lambda: print("ESC"))
-
-    print("Listening for shortcuts. Ctrl+C quits.")
+    print("Listening on F13. Ctrl+C quits.")
     try:
         while True:
             threading.Event().wait(1)
     except KeyboardInterrupt:
         remove_all_hotkeys()
+        stop()

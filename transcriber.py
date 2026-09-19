@@ -8,6 +8,7 @@ import time
 import tkinter as tk
 import tomllib
 import traceback
+import wave
 from datetime import datetime
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from recorder import Recorder
 from border import Border
 import keyboard
 from openai import OpenAI
-from utils import load_transcription_prompt, stopwatch
+from utils import load_transcription_prompt
 
 from dotenv import load_dotenv
 
@@ -33,9 +34,71 @@ LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 LAST_RECORDING_LOGPROBS_PATH = PRIVATE_DIR / "last_recording_logprobs.txt"
 LOG_PATH = PRIVATE_DIR / "log.jsonl"
 ERROR_LOG_PATH = PRIVATE_DIR / "errors.log"
-TAP_MAX_SECONDS = 0.3
 CONFIDENCE_WARNING_THRESHOLD = 0.7
 CONFIDENCE_WARNING = "⚠️"
+CONFIDENCE_WARNING_IGNORED_WORDS = (
+    "ok",  # The model often dithers between "ok" and "okay".
+    "or",  # Often correct despite a low confidence score.
+    "everett",  # A name the model is unsure of, but usually gets right.
+    "colour",
+    "colours",
+    "color",
+    "colors",
+    "behaviour",
+    "centre",
+    "dataset",
+    "data",
+    "set",
+    "readme", # isn't sure about case
+    "read", # as in 'readme'/'README'
+    # Common standalone number words.
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS = (
+    # -ise
+    "ise",
+    "ize",
+    "ised",
+    "ized",
+    "ises",
+    "izes",
+    "ising",
+    "izing",
+    "isation",
+    "ization",
+    "isations",
+    "izations",
+    "yse",
+    "yze",
+    "ysed",
+    "yzed",
+    "yses",
+    "yzes",
+    "ysing",
+    "yzing",
+    # -ior
+    "ior",
+    "iour",
+    "iors",
+    "iours",
+)
 
 
 def load_replacements():
@@ -51,45 +114,14 @@ def is_confidence_warning_exempt(token_index: int, token: str) -> bool:
 
     token = token.lstrip(" ").lower()
 
-    # The model often dithers between "ok" and "okay".
-    if token == "ok":
-        return True
+    # TODO:  The model is unsure about hyphenation. Ignore tokens like " -blah".
 
-    # "Or" is often correct despite a low confidence score.
-    if token == "or":
-        return True
-
-    # A name the model is unsure of, but usually gets right.
-    if token == "everett":
-        return True
-
-    # Python has no built-in collection of English number words. These are the
-    # common standalone forms likely to receive an unreliable confidence score.
-    number_words = (
-        "one",
-        "two",
-        "three",
-        "four",
-        "five",
-        "six",
-        "seven",
-        "eight",
-        "nine",
-        "ten",
-        "twenty",
-        "thirty",
-        "forty",
-        "fifty",
-        "sixty",
-        "seventy",
-        "eighty",
-        "ninety",
+    # Numeric tokens such as "7" are exempt, without assuming punctuation.
+    return (
+        token in CONFIDENCE_WARNING_IGNORED_WORDS
+        or token.endswith(CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS)
+        or token.isdigit()
     )
-    if token in number_words:
-        return True
-
-    # Numeric tokens such as "7" are exempt, without assuming they contain punctuation.
-    return token.isdigit()
 
 
 def apply_replacement(text: str, old: str, new: str) -> str:
@@ -101,6 +133,47 @@ def apply_replacement(text: str, old: str, new: str) -> str:
     return re.sub(pattern + optional_warning, lambda _: new, text)
 
 
+def process_transcription(transcription, replacements) -> tuple[str, str]:
+    text_parts = []
+    confidence_log_lines = []
+    low_confidence_run = False
+    low_confidence_character_count = 0
+
+    # A recording with no speech in it (e.g. a stray hotkey tap) comes back
+    # with logprobs=None and text="", so there is nothing to iterate.
+    for token_index, token in enumerate(transcription.logprobs or ()):
+        confidence = math.exp(token.logprob)
+        displayed_token = token.token.replace("\r", "\\r").replace("\n", "\\n")
+        confidence_bar = "█" * round(20 * confidence)
+        confidence_log_lines.append(
+            f"{100 * confidence:3.0f} {confidence_bar:<20}{displayed_token}"
+        )
+
+        is_low_confidence = (
+            not is_confidence_warning_exempt(token_index, token.token)
+            and confidence < CONFIDENCE_WARNING_THRESHOLD
+        )
+        if is_low_confidence:
+            low_confidence_character_count += len(token.token.strip())
+        elif low_confidence_run:
+            if low_confidence_character_count > 1:
+                text_parts.append(CONFIDENCE_WARNING)
+            low_confidence_character_count = 0
+        text_parts.append(token.token)
+        low_confidence_run = is_low_confidence
+
+    if low_confidence_run and low_confidence_character_count > 1:
+        text_parts.append(CONFIDENCE_WARNING)
+
+    text = ("".join(text_parts) or transcription.text).strip().replace("\n", "⏎")
+    if text:
+        text = text[0].upper() + text[1:]
+    for old, new in replacements:
+        text = apply_replacement(text, old, new)
+
+    return text, "\n".join(confidence_log_lines)
+
+
 def log_error(error: BaseException):
     PRIVATE_DIR.mkdir(exist_ok=True)
     with ERROR_LOG_PATH.open("a", encoding="utf-8") as f:
@@ -109,173 +182,120 @@ def log_error(error: BaseException):
         f.write("\n")
 
 
+class Recording:
+    """One recording, from the key that starts it until its text is typed.
+
+    `cancelled` lives here rather than on the Transcriber because a cancelled
+    recording can still be waiting on the API while the next one is under way. A
+    single flag on the Transcriber would be cleared by that next recording.
+    """
+
+    def __init__(self):
+        self.cancelled = False
+
+
 class Transcriber:
     def __init__(self, root: tk.Tk):
         self.border = Border(root)
         self.rec = Recorder()
-        self.recording_lock = threading.Lock()
-        self.delayed_input_lock = threading.Lock()
-        self.hotkey_pressed_at = 0
-        self.hotkey_started_recording = False
-        self.enter_delay_registered = False
-        self.escape_cancel_registered = False
-        self.pending_enter = False
-        self.cancel_transcription = False
-        self.last_wav_bytes = None
-        self.transcribing = False
+        # register_escape and unregister_escape are called both from kb's worker
+        # thread and from a transcription thread. Nothing else here is.
+        self.escape_lock = threading.Lock()
+        self.current: Recording | None = None
+        self.escape_registered = False
 
-        kb.add_hotkey(hotkey, self.on_hotkey_down, release_callback=self.on_hotkey_up)
-        # Register a hotkey to retry transcription using the in-memory audio bytes from the last recording
-        kb.add_hotkey(retry_hotkey, self.retry_transcription)
+        kb.add_hotkey(hotkey, self.toggle)
 
-    def start_enter_delay(self):
-        with self.delayed_input_lock:
-            if self.enter_delay_registered:
-                return
+    def toggle(self):
+        """Start a recording, or stop and transcribe the one in progress.
 
-            self.pending_enter = False
-            self.cancel_transcription = False
-            self.enter_delay_registered = True
-            kb.add_hotkey("enter", self.queue_enter, suppress_callback=self.queue_enter)
-
-    def start_escape_cancel(self):
-        with self.delayed_input_lock:
-            if self.escape_cancel_registered:
-                return
-
-            self.escape_cancel_registered = True
-            kb.add_hotkey(
-                "esc",
-                self.cancel_current_transcription,
-                suppress_callback=self.cancel_current_transcription,
-            )
-
-    def stop_delayed_input(self, clear_cancel_state=True):
-        with self.delayed_input_lock:
-            if not self.enter_delay_registered and not self.escape_cancel_registered:
-                if clear_cancel_state:
-                    self.cancel_transcription = False
-                return False
-
-            send_pending_enter = self.pending_enter and not self.cancel_transcription
-            self.pending_enter = False
-            if clear_cancel_state:
-                self.cancel_transcription = False
-            if self.enter_delay_registered:
-                self.enter_delay_registered = False
-                kb.remove_hotkey("enter")
-            if self.escape_cancel_registered:
-                self.escape_cancel_registered = False
-                kb.remove_hotkey("esc")
-            return send_pending_enter
-
-    def queue_enter(self):
-        with self.delayed_input_lock:
-            if self.enter_delay_registered and not self.cancel_transcription:
-                self.pending_enter = True
-        return True
-
-    def cancel_current_transcription(self):
-        with self.delayed_input_lock:
-            if not self.escape_cancel_registered:
-                return True
-
-            self.cancel_transcription = True
-            self.pending_enter = False
-
+        This and cancel() are the only hotkey callbacks, and kb runs callbacks on
+        one worker thread, so nothing below contends for the recorder.
+        """
         if self.rec.recording:
-            self.stop()
-            self.stop_delayed_input()
-        else:
-            self.stop_delayed_input(clear_cancel_state=False)
-            self.border.hide()
-        return True
-
-    def should_write_transcription(self):
-        with self.delayed_input_lock:
-            return not self.cancel_transcription
-
-    def on_hotkey_down(self):
-        self.hotkey_pressed_at = time.monotonic()
-        self.hotkey_started_recording = not self.rec.recording
-
-        if self.hotkey_started_recording:
-            self.start()
-
-    def on_hotkey_up(self):
-        held_seconds = time.monotonic() - self.hotkey_pressed_at
-
-        if self.hotkey_started_recording and held_seconds < TAP_MAX_SECONDS:
-            return
-
-        if held_seconds >= TAP_MAX_SECONDS:
             self.stop_and_transcribe()
         else:
-            threading.Timer(
-                TAP_MAX_SECONDS - held_seconds, self.stop_and_transcribe
-            ).start()
+            self.start()
+
+    def register_escape(self):
+        """Take over escape for as long as something is in flight."""
+        with self.escape_lock:
+            if self.escape_registered:
+                return
+            self.escape_registered = True
+            kb.add_hotkey("esc", self.cancel)
+
+    def unregister_escape(self):
+        with self.escape_lock:
+            if not self.escape_registered:
+                return
+            self.escape_registered = False
+            kb.remove_hotkey("esc")
+
+    def cancel(self):
+        """Escape: throw away whatever is in flight and leave no trace of it."""
+        recording = self.current
+        if recording is None:
+            return
+
+        recording.cancelled = True
+        # Give up the claim on the app straight away, so the next recording can
+        # start while this one's API call is still in flight.
+        self.current = None
+        self.unregister_escape()
+
+        if self.rec.recording:
+            self.stop()  # the audio is discarded; stop() hides the border
+        else:
+            self.border.hide()
 
     def start(self):
-        with self.recording_lock:
-            if self.rec.recording:
-                return
+        # A recording owns the app from the moment it starts until its text is
+        # typed, so a second one can't begin mid-transcription. A cancelled one has
+        # already given up its claim.
+        if self.current is not None:
+            return
 
-            self.border.show("#F8312F")
+        self.current = Recording()
+        self.border.show("#F8312F")
 
-            try:
-                self.rec.start()
-                self.start_enter_delay()
-                self.start_escape_cancel()
-            except Exception as error:
-                log_error(error)
-                self.border.hide()
+        try:
+            self.rec.start()
+            self.register_escape()
+        except Exception as error:
+            log_error(error)
+            self.current = None
+            self.border.hide()
 
     def stop(self):
-        with self.recording_lock:
-            try:
-                if not self.rec.recording:
-                    return None
-
-                wav_bytes = self.rec.stop()
-                gc.collect()  # If GC happens during keyboard() methods, it errors, so we force one now (~15ms)
-                return wav_bytes
-            finally:
-                self.border.hide()
+        """Stop recording and return the audio. Only call this while recording."""
+        try:
+            wav_bytes = self.rec.stop()
+            gc.collect()  # If GC happens during keyboard() methods, it errors, so we force one now (~15ms)
+            return wav_bytes
+        finally:
+            self.border.hide()
 
     def stop_and_transcribe(self):
+        recording = self.current
         try:
             wav_bytes = self.stop()
         except Exception as error:
             log_error(error)
-            self.stop_delayed_input()
+            self.current = None
+            self.unregister_escape()
             return
 
-        if wav_bytes is not None:
-            self.last_wav_bytes = wav_bytes
-            self.transcribing = True
-            self.transcribe(wav_bytes)
-        else:
-            self.stop_delayed_input()
-
-    def retry_transcription(self):
-        if self.rec.recording or self.transcribing or self.last_wav_bytes is None:
-            return
-
-        self.transcribing = True
-
-        # Reset cancel states and allow enter/esc controls during retry
-        self.start_enter_delay()
-        self.start_escape_cancel()
-
-        # Run transcription in a background thread to avoid blocking the keyboard hook thread
+        self.border.show("#FFB02E")
+        # Its own thread: kb runs every callback on a single worker, and blocking
+        # that would stop escape from ever arriving.
         threading.Thread(
-            target=self.transcribe, args=(self.last_wav_bytes,), daemon=True
+            target=self.transcribe, args=(wav_bytes, recording), daemon=True
         ).start()
 
-    def transcribe(self, wav_bytes):
+    def transcribe(self, wav_bytes, recording: Recording):
         PRIVATE_DIR.mkdir(exist_ok=True)
-        self.border.show("#FFB02E")
-        send_pending_enter = False
+        started_at = time.perf_counter()
 
         try:
             # Load these for every transcription so edits apply without a restart.
@@ -283,83 +303,44 @@ class Transcriber:
             model = config["batch_model"]
             replacements = load_replacements()
 
-            with stopwatch("Transcription", log=False) as sw:
-                wav_bytes.seek(0)
-                transcription_request = dict(
-                    model=model,
-                    file=("audio.wav", wav_bytes),
-                    # The API rejects include=logprobs unless response_format is "json".
-                    response_format="json",
-                    include=["logprobs"],
-                )
-                # GPT Transcribe silently ignores the singular `language` and takes a list instead.
-                if model == "gpt-transcribe":
-                    transcription_request["languages"] = ["en"]
-                else:
-                    transcription_request["language"] = "en"
-                transcription_prompt = load_transcription_prompt()
-                if transcription_prompt is not None:
-                    transcription_request["prompt"] = transcription_prompt
-                transcription = OpenAI().audio.transcriptions.create(
-                    **transcription_request
-                )
+            wav_bytes.seek(0)
+            transcription_request = dict(
+                model=model,
+                file=("audio.wav", wav_bytes),
+                # The API rejects include=logprobs unless response_format is "json".
+                response_format="json",
+                include=["logprobs"],
+            )
+            # GPT Transcribe silently ignores the singular `language` and takes a list instead.
+            if model == "gpt-transcribe":
+                transcription_request["languages"] = ["en"]
+            else:
+                transcription_request["language"] = "en"
+            transcription_prompt = load_transcription_prompt()
+            if transcription_prompt is not None:
+                transcription_request["prompt"] = transcription_prompt
+            transcription = OpenAI().audio.transcriptions.create(
+                **transcription_request
+            )
 
-                text_parts = []
-                confidence_log_lines = []
-                low_confidence_run = False
-                low_confidence_character_count = 0
-                # A recording with no speech in it (e.g. a stray hotkey tap) comes back
-                # with logprobs=None and text="", so there is nothing to iterate.
-                for token_index, token in enumerate(transcription.logprobs or ()):
-                    confidence = math.exp(token.logprob)
-                    displayed_token = token.token.replace("\r", "\\r").replace(
-                        "\n", "\\n"
-                    )
-                    confidence_bar = "█" * round(20 * confidence)
-                    confidence_log_lines.append(
-                        f"{100 * confidence:3.0f} {confidence_bar:<20}{displayed_token}"
-                    )
+            text, confidence_log = process_transcription(transcription, replacements)
 
-                    is_low_confidence = (
-                        not is_confidence_warning_exempt(token_index, token.token)
-                        and confidence < CONFIDENCE_WARNING_THRESHOLD
-                    )
-                    if is_low_confidence:
-                        low_confidence_character_count += len(token.token.strip())
-                    elif low_confidence_run:
-                        if low_confidence_character_count > 1:
-                            text_parts.append(CONFIDENCE_WARNING)
-                        low_confidence_character_count = 0
-                    text_parts.append(token.token)
-                    low_confidence_run = is_low_confidence
-                if low_confidence_run and low_confidence_character_count > 1:
-                    text_parts.append(CONFIDENCE_WARNING)
+            # Nothing from a cancelled recording becomes visible or persistent.
+            if recording.cancelled:
+                return
 
-                LAST_RECORDING_LOGPROBS_PATH.write_text(
-                    "\n".join(confidence_log_lines), encoding="utf-8"
-                )
+            # Once we commit to the result, escape is too late to help.
+            self.unregister_escape()
+            keyboard.write(text)
+            LAST_RECORDING_LOGPROBS_PATH.write_text(confidence_log, encoding="utf-8")
 
-                text = (
-                    ("".join(text_parts) or transcription.text)
-                    .strip()
-                    .replace("\n", "⏎")
-                )
-                if text:
-                    text = text[0].upper() + text[1:]
-                for old, new in replacements:
-                    text = apply_replacement(text, old, new)
-                if self.should_write_transcription():
-                    keyboard.write(text)
-                send_pending_enter = self.stop_delayed_input()
-
-            if send_pending_enter:
-                keyboard.send("enter")
-
-            n_frames = sum(len(x) for x in self.rec.frames)
+            wav_bytes.seek(0)
+            with wave.open(wav_bytes, "rb") as wave_file:
+                audio_length_s = wave_file.getnframes() / wave_file.getframerate()
             log_line = json.dumps(
                 dict(
-                    audio_length_s=n_frames / self.rec.stream.samplerate,
-                    transcribe_time_ms=int(sw.get_time_ms()),
+                    audio_length_s=audio_length_s,
+                    transcribe_time_ms=int((time.perf_counter() - started_at) * 1000),
                     text=text,
                 )
             )
@@ -376,22 +357,26 @@ class Transcriber:
             with open(LAST_RECORDING_PATH, "wb") as f:
                 f.write(wav_bytes.getbuffer())
         except Exception as error:
-            log_error(error)
+            if not recording.cancelled:
+                log_error(error)
         finally:
-            self.transcribing = False
-            self.border.hide()
-            if self.enter_delay_registered or self.escape_cancel_registered:
-                self.stop_delayed_input()
+            # A cancelled recording gave up its claim in cancel(), and something
+            # newer may hold it by now, so only tidy up if this one still owns it.
+            if self.current is recording:
+                self.current = None
+                self.unregister_escape()
+                self.border.hide()
 
 
 try:
     config = load_config()
     hotkey = config["hotkey"]
-    retry_hotkey = config["retry_hotkey"]
     root = tk.Tk()
     transcriber = Transcriber(root)
+    kb.start()
     root.mainloop()
 except Exception as error:
     log_error(error)
 finally:
     kb.remove_all_hotkeys()
+    kb.stop()

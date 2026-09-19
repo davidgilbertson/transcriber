@@ -1,0 +1,15 @@
+{
+  "gpt-transcribe": "$0.27/hr",
+  "gpt-4o-mini-transcribe-2025-12-15": "$0.18/hr",
+  "gpt-4o-transcribe": "$0.36/hr",
+  "mai-transcribe-1": "$0.36/hr",
+  "mai-transcribe-1.5": "$0.36/hr",
+  "mai-transcribe-2": "$0.10/hr",
+  "universal-3-5-pro": "$0.21/hr",
+  "scribe_v2": "$0.40/hr",
+  "stt-async-v4": "$0.10/hr",
+  "chirp_3": "$0.96/hr",
+  "gemini-3.5-transcribe": "$0.30/hr",
+  "muse-voice-transcribe-1.0": "$0.18/hr",
+  "grok-voice-transcribe-2.0": "$0.10/hr"
+}

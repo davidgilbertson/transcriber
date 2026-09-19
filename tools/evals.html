@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcription Evals</title>
+  <link rel="stylesheet" href="evals.css">
+</head>
+<body>
+  <main>
+    <h1>Transcription Evals</h1>
+    <p id="status" role="status" hidden></p>
+    <div id="summary"></div>
+    <p class="legend"><strong>Legend: </strong><del>Removed</del> / <mark>added or changed</mark> contributes to WER. <del class="ignored">Removed</del> / <mark class="ignored">added or changed</mark> in blue is ignored by WER. A word replacement counts as one error.</p>
+    <div id="runs"></div>
+  </main>
+  <script type="module" src="evals.js"></script>
+</body>
+</html>

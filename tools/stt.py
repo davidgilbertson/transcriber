@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -23,11 +24,15 @@ Model = Literal[
     "gpt-4o-transcribe",
     "mai-transcribe-1",
     "mai-transcribe-1.5",
+    "mai-transcribe-2",
     "universal-3-5-pro",
     "scribe_v2",
     "stt-async-v4",
     "chirp_3",
     "gemini-3-flash-preview",
+    "gemini-3.5-transcribe",
+    "muse-voice-transcribe-1.0",
+    "grok-voice-transcribe-2.0",
 ]
 
 
@@ -59,7 +64,7 @@ def openai_stt(
 
 def microsoft_stt(
     wav_bytes: io.BytesIO,
-    model: Literal["mai-transcribe-1", "mai-transcribe-1.5"],
+    model: Literal["mai-transcribe-1", "mai-transcribe-1.5", "mai-transcribe-2"],
 ) -> str:
     api_key = os.environ["AZURE_SPEECH_API_KEY"]
     endpoint = os.environ["AZURE_SPEECH_ENDPOINT"].rstrip("/")
@@ -70,7 +75,7 @@ def microsoft_stt(
             enhancedMode=dict(
                 enabled=True,
                 task="transcribe",
-                model=model,
+                model="MAI-Transcribe-2" if model == "mai-transcribe-2" else model,
             ),
         )
     )
@@ -290,6 +295,126 @@ def gemini_stt(wav_bytes: io.BytesIO, model: Literal["gemini-3-flash-preview"]) 
     return response.text
 
 
+def gemini_transcribe_stt(
+    wav_bytes: io.BytesIO, model: Literal["gemini-3.5-transcribe"]
+) -> str:
+    # A dedicated speech-to-text model, so it goes through the Interactions API rather
+    # than generate_content, and takes no prompt.
+    client = genai.Client()
+    interaction = client.interactions.create(
+        model=model,
+        input=[
+            dict(
+                # Sent inline rather than via client.files.upload() as the docs show.
+                # These clips are a few seconds long, and an upload round trip would
+                # land in the response time this comparison is measuring.
+                type="audio",
+                data=base64.b64encode(wav_bytes.getvalue()).decode(),
+                mime_type="audio/wav",
+            )
+        ],
+        generation_config=dict(
+            transcription_config=dict(
+                language_codes=["en-GB"],
+                # Smart mode drops filler words and formats numbers the way someone
+                # dictating expects; verbatim keeps every "um".
+                mode=dict(type="verbatim"),
+            )
+        ),
+    )
+    return interaction.output_text
+
+
+def meta_stt(wav_bytes: io.BytesIO, model: Literal["muse-voice-transcribe-1.0"]) -> str:
+    api_key = os.environ["META_API_KEY"]
+
+    boundary = f"----transcriber-{uuid.uuid4().hex}"
+    # PUSH_TO_TALK is single-turn dictation: the whole clip comes back as one transcript
+    # with an empty turns list. The other modes split it by endpoint or speaker.
+    definition = json.dumps(
+        dict(
+            model=model,
+            mode="PUSH_TO_TALK",
+            audioEncoding="WAV",
+            languageBias=["English"],
+        )
+    )
+    parts = [
+        f"--{boundary}\r\n".encode(),
+        b'Content-Disposition: form-data; name="request"\r\n',
+        b"Content-Type: application/json\r\n\r\n",
+        definition.encode(),
+        b"\r\n",
+        f"--{boundary}\r\n".encode(),
+        b'Content-Disposition: form-data; name="audio"; filename="audio.wav"\r\n',
+        b"Content-Type: audio/wav\r\n\r\n",
+        wav_bytes.getvalue(),
+        b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    body = b"".join(parts)
+
+    req = request.Request(
+        url="https://api.meta.ai/v1/asr/transcribe",
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+
+    with request.urlopen(req) as response:
+        payload = json.loads(response.read())
+
+    return payload["transcript"]
+
+
+def xai_stt(wav_bytes: io.BytesIO, model: Literal["grok-voice-transcribe-2.0"]) -> str:
+    api_key = os.environ["XAI_API_KEY"]
+
+    boundary = f"----transcriber-{uuid.uuid4().hex}"
+    # `format` writes numbers, dates, etc. in written form (e.g. "$5", not "five dollars")
+    # and requires `language`. The API requires the file to be the last field.
+    fields = [
+        ("model", model),
+        ("language", "en"),
+        ("format", "true"),
+    ]
+    parts = []
+    for name, value in fields:
+        parts += [
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
+            value.encode(),
+            b"\r\n",
+        ]
+    parts += [
+        f"--{boundary}\r\n".encode(),
+        b'Content-Disposition: form-data; name="file"; filename="audio.wav"\r\n',
+        b"Content-Type: audio/wav\r\n\r\n",
+        wav_bytes.getvalue(),
+        b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    body = b"".join(parts)
+
+    req = request.Request(
+        url="https://api.x.ai/v1/stt",
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+
+    with request.urlopen(req) as response:
+        payload = json.loads(response.read())
+
+    return payload["text"]
+
+
 def speech_to_text(
     wav_bytes: io.BytesIO,
     model: Model = "gpt-4o-mini-transcribe-2025-12-15",
@@ -304,8 +429,14 @@ def speech_to_text(
         text = elevenlabs_stt(wav_bytes, model)
     elif model.startswith("stt-async"):
         text = soniox_stt(wav_bytes, model)
+    elif model == "gemini-3.5-transcribe":
+        text = gemini_transcribe_stt(wav_bytes, model)
     elif model.startswith("gemini"):
         text = gemini_stt(wav_bytes, model)
+    elif model.startswith("muse"):
+        text = meta_stt(wav_bytes, model)
+    elif model.startswith("grok"):
+        text = xai_stt(wav_bytes, model)
     else:
         text = google_stt(wav_bytes, model)
 
