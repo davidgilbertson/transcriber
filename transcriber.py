@@ -13,14 +13,14 @@ import wave
 from datetime import datetime
 from pathlib import Path
 
-import kb
-from recorder import Recorder
-from border import Border, configure_dpi_awareness
-from text_output import paste_text
-from openai import OpenAI
-from utils import load_transcription_prompt
-
 from dotenv import load_dotenv
+from openai import OpenAI, omit
+
+import kb
+from border import Border, configure_dpi_awareness
+from recorder import Recorder
+from text_output import paste_text
+from utils import load_transcription_prompt
 
 load_dotenv(override=True)
 
@@ -51,8 +51,8 @@ CONFIDENCE_WARNING_IGNORED_WORDS = (
     "dataset",
     "data",
     "set",
-    "readme", # isn't sure about case
-    "read", # as in 'readme'/'README'
+    "readme",  # isn't sure about case
+    "read",  # as in 'readme'/'README'
     # Common standalone number words.
     "one",
     "two",
@@ -199,7 +199,9 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
 def log_lifecycle(event: str):
     PRIVATE_DIR.mkdir(exist_ok=True)
     with LIFECYCLE_LOG_PATH.open("a", encoding="utf-8") as f:
-        f.write(f"{datetime.now().astimezone().isoformat(timespec='seconds')} pid={os.getpid()} {event}\n")
+        f.write(
+            f"{datetime.now().astimezone().isoformat(timespec='seconds')} pid={os.getpid()} {event}\n"
+        )
 
 
 def log_error(error: BaseException):
@@ -292,7 +294,7 @@ class Transcriber:
         try:
             self.rec.start()
             self.register_escape()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             log_error(error)
             self.current = None
             self.border.hide()
@@ -310,7 +312,7 @@ class Transcriber:
         recording = self.current
         try:
             wav_bytes = self.stop()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             log_error(error)
             self.current = None
             self.unregister_escape()
@@ -334,23 +336,17 @@ class Transcriber:
             replacements = load_replacements()
 
             wav_bytes.seek(0)
-            transcription_request = dict(
+            transcription_prompt = load_transcription_prompt()
+            # GPT Transcribe takes a list instead of the singular `language`.
+            transcription = OpenAI().audio.transcriptions.create(
                 model=model,
                 file=("audio.wav", wav_bytes),
                 # The API rejects include=logprobs unless response_format is "json".
                 response_format="json",
                 include=["logprobs"],
-            )
-            # GPT Transcribe silently ignores the singular `language` and takes a list instead.
-            if model == "gpt-transcribe":
-                transcription_request["languages"] = ["en"]
-            else:
-                transcription_request["language"] = "en"
-            transcription_prompt = load_transcription_prompt()
-            if transcription_prompt is not None:
-                transcription_request["prompt"] = transcription_prompt
-            transcription = OpenAI().audio.transcriptions.create(
-                **transcription_request
+                language=omit if model == "gpt-transcribe" else "en",
+                languages=["en"] if model == "gpt-transcribe" else omit,
+                prompt=omit if transcription_prompt is None else transcription_prompt,
             )
 
             text, confidence_log = process_transcription(transcription, replacements)
@@ -388,7 +384,7 @@ class Transcriber:
             # Log the last recording
             with open(LAST_RECORDING_PATH, "wb") as f:
                 f.write(wav_bytes.getbuffer())
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             if not recording.cancelled:
                 log_error(error)
         finally:
@@ -409,7 +405,7 @@ try:
     transcriber = Transcriber(root)
     kb.start()
     root.mainloop()
-except Exception as error:
+except Exception as error:  # noqa: BLE001
     log_error(error)
 finally:
     # A forced kill cannot run this; a startup without shutdown helps identify it.

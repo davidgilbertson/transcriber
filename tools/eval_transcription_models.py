@@ -1,19 +1,18 @@
-from datetime import datetime
 import io
-import tomllib
 import shutil
-import wave
-from pathlib import Path
 import threading
+import tomllib
+import wave
+from datetime import datetime
+from pathlib import Path
 from timeit import default_timer
 
 from openai import OpenAI
 
 from recorder import Recorder
-from tools.stt import Model, speech_to_text
 from tools.eval_results import save_results, seed_correct_text
 from tools.score_evals import score_results
-
+from tools.stt import Model, speech_to_text
 
 ADD_LAST_RECORDING_ON_START = False
 
@@ -98,7 +97,9 @@ def run_evals():
 
     for eval_path in eval_paths:
         with wave.open(str(eval_path)) as audio:
-            results[eval_path.name]["duration_s"] = audio.getnframes() / audio.getframerate()
+            results[eval_path.name]["duration_s"] = (
+                audio.getnframes() / audio.getframerate()
+            )
         audio_bytes = eval_path.read_bytes()
         for model in MODELS:
             if model in results[eval_path.name]["models"]:
@@ -107,7 +108,7 @@ def run_evals():
             started_at = default_timer()
             try:
                 text = speech_to_text(io.BytesIO(audio_bytes), model=model)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # Not recorded, so it gets another go next run.
                 print(f"Skipping {model}. ERROR: {exc}")
                 continue

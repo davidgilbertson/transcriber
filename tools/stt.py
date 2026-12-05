@@ -13,7 +13,8 @@ from google.api_core.client_options import ClientOptions
 from google.cloud.speech_v2 import SpeechClient
 from google.cloud.speech_v2.types import cloud_speech
 from google.genai import types
-from openai import OpenAI
+from openai import OpenAI, omit
+
 from utils import load_transcription_prompt
 
 load_dotenv(override=True)
@@ -48,20 +49,16 @@ def openai_stt(
 ) -> str:
     wav_bytes.seek(0)
     oai = OpenAI()
-    transcription_request = dict(
+    transcription_prompt = load_transcription_prompt()
+    # GPT Transcribe takes a list instead of the singular `language`.
+    return oai.audio.transcriptions.create(
         model=model,
         file=("audio.wav", wav_bytes),
         response_format="text",
+        language=omit if model == "gpt-transcribe" else "en",
+        languages=["en"] if model == "gpt-transcribe" else omit,
+        prompt=omit if transcription_prompt is None else transcription_prompt,
     )
-    # GPT Transcribe silently ignores the singular `language` and takes a list instead.
-    if model == "gpt-transcribe":
-        transcription_request["languages"] = ["en"]
-    else:
-        transcription_request["language"] = "en"
-    transcription_prompt = load_transcription_prompt()
-    if transcription_prompt is not None:
-        transcription_request["prompt"] = transcription_prompt
-    return oai.audio.transcriptions.create(**transcription_request)
 
 
 def microsoft_stt(
@@ -296,7 +293,10 @@ def gemini_stt(wav_bytes: io.BytesIO, model: Literal["gemini-3-flash-preview"]) 
             ),
         ],
     )
-    return response.text
+    text = response.text
+    if text is None:
+        raise ValueError("Gemini returned no transcription text")
+    return text
 
 
 def gemini_transcribe_stt(
@@ -307,26 +307,31 @@ def gemini_transcribe_stt(
     client = genai.Client()
     interaction = client.interactions.create(
         model=model,
+        stream=False,
         input=[
-            dict(
+            {
                 # Sent inline rather than via client.files.upload() as the docs show.
                 # These clips are a few seconds long, and an upload round trip would
                 # land in the response time this comparison is measuring.
-                type="audio",
-                data=base64.b64encode(wav_bytes.getvalue()).decode(),
-                mime_type="audio/wav",
-            )
+                "type": "audio",
+                "data": base64.b64encode(wav_bytes.getvalue()).decode(),
+                "mime_type": "audio/wav",
+            }
         ],
-        generation_config=dict(
-            transcription_config=dict(
-                language_codes=["en-GB"],
+        generation_config={
+            "transcription_config": {
+                "language_codes": ["en-GB"],
                 # Smart mode drops filler words and formats numbers the way someone
                 # dictating expects; verbatim keeps every "um".
-                mode=dict(type="verbatim"),
-            )
-        ),
+                "mode": {"type": "verbatim"},
+            }
+        },
     )
-    return interaction.output_text
+    # The SDK's fallback overload includes streams even with stream=False.
+    text = interaction.output_text  # ty: ignore[missing-union-attribute]
+    if text is None:
+        raise ValueError("Gemini returned no transcription text")
+    return text
 
 
 def meta_stt(wav_bytes: io.BytesIO, model: Literal["muse-voice-transcribe-1.0"]) -> str:
@@ -457,25 +462,29 @@ def speech_to_text(
     wav_bytes: io.BytesIO,
     model: Model = "gpt-4o-mini-transcribe-2025-12-15",
 ) -> str:
-    if model.startswith("gpt"):
+    if model in (
+        "gpt-transcribe",
+        "gpt-4o-mini-transcribe-2025-12-15",
+        "gpt-4o-transcribe",
+    ):
         text = openai_stt(wav_bytes, model)
-    elif model.startswith("mai-"):
+    elif model in ("mai-transcribe-1", "mai-transcribe-1.5", "mai-transcribe-2"):
         text = microsoft_stt(wav_bytes, model)
     elif model in ("universal-3-5-pro", "assemblyai-stt-3-7"):
         text = assemblyai_stt(wav_bytes, model)
-    elif model.startswith("scribe"):
+    elif model == "scribe_v2":
         text = elevenlabs_stt(wav_bytes, model)
-    elif model.startswith("stt-async"):
+    elif model == "stt-async-v4":
         text = soniox_stt(wav_bytes, model)
     elif model == "gemini-3.5-transcribe":
         text = gemini_transcribe_stt(wav_bytes, model)
-    elif model.startswith("gemini"):
+    elif model == "gemini-3-flash-preview":
         text = gemini_stt(wav_bytes, model)
-    elif model.startswith("muse"):
+    elif model == "muse-voice-transcribe-1.0":
         text = meta_stt(wav_bytes, model)
-    elif model.startswith("grok"):
+    elif model == "grok-voice-transcribe-2.0":
         text = xai_stt(wav_bytes, model)
-    elif model.startswith("voxtral"):
+    elif model == "voxtral-small-transcribe-3-0":
         text = mistral_stt(wav_bytes, model)
     else:
         text = google_stt(wav_bytes, model)

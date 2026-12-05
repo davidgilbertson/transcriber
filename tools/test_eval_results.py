@@ -24,7 +24,9 @@ class EvalResultsTests(unittest.TestCase):
                 )
 
     def test_seed_preserves_corrections_and_empty_reference(self):
-        run = dict(models=dict(second=dict(text="second"), first=dict(text="first")))
+        run: dict[str, object] = dict(
+            models=dict(second=dict(text="second"), first=dict(text="first"))
+        )
         seed_correct_text(run, ["first", "second"])
         self.assertEqual(run["correct_text"], "first")
         for correction in ["My correction", ""]:

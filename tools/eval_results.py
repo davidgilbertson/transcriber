@@ -3,10 +3,11 @@
 import json
 import re
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
 
-def seed_correct_text(run: dict, models: list[str]):
+def seed_correct_text(run: dict, models: Sequence[str]):
     if "correct_text" in run:
         return
     for model in [*models, *run["models"]]:
@@ -24,7 +25,10 @@ def text_literal(text: str) -> str:
 
 
 def save_results(path: Path, results: dict):
-    lines = ["# After editing correct_text, run uv run python -m tools.score_evals, then refresh the viewer.", ""]
+    lines = [
+        "# After editing correct_text, run uv run python -m tools.score_evals, then refresh the viewer.",
+        "",
+    ]
     for name, run in results.items():
         key = json.dumps(name)
         lines.append(f"[{key}]")

@@ -13,7 +13,8 @@ import ctypes.wintypes
 import queue
 import threading
 import traceback
-from typing import Callable, Final
+from collections.abc import Callable
+from typing import Final
 
 WH_KEYBOARD_LL: Final = 13
 WM_KEYDOWN: Final = 0x0100
@@ -69,7 +70,7 @@ def _run_callbacks():
         callback = _callback_queue.get()
         try:
             callback()
-        except Exception:
+        except Exception:  # noqa: BLE001
             # Letting this escape would kill the worker, and every later hotkey
             # would then silently stop firing.
             traceback.print_exc()
@@ -104,7 +105,7 @@ def wait_for_callbacks():
 # has been unregistered. Keys with no hotkey are never recorded.
 _held_keys: set[int] = set()
 
-_hotkeys: list["Hotkey"] = []
+_hotkeys: list[Hotkey] = []
 
 
 class Hotkey:

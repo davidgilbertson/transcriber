@@ -156,6 +156,10 @@ apt-get download sctk
 dpkg-deb -x sctk_*.deb .
 ```
 
+# Project checks
+
+Run `just check` from the repository root. It lints, checks Python formatting and types, and runs the Python and JavaScript tests. The checks make no live transcription requests.
+
 # Building an executable
 
 To build so it runs with a terminal window (showing the shortcut and feedback):

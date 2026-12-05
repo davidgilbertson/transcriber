@@ -5,7 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "deepgram-sdk>=5.3.1",
+    "deepgram-sdk>=5.3.4,<5.4",
     "keyboard>=0.13.5",
     "numpy>=2.4.1",
     "openai==2.51.0",
@@ -19,3 +19,20 @@ dependencies = [
     "black>=25.12.0",
     "python-dotenv>=1.2.2",
 ]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+    "ty>=1.2.0",
+    "types-pywin32>=312.0.0.20261202 ; sys_platform == 'win32'",
+]
+
+[tool.ruff]
+extend-exclude = ["archive"]
+
+[tool.ruff.lint]
+# Prefer dict(...) when the keys are identifiers.
+ignore = ["C408"]
+
+[tool.black]
+extend-exclude = '/archive/'

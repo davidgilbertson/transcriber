@@ -9,7 +9,6 @@ import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-
 RESULTS_PATH = Path(__file__).resolve().parents[1] / ".private" / "eval_results.toml"
 
 
@@ -106,8 +105,8 @@ def score_results(results_path: Path = RESULTS_PATH):
     pairs = {}
     references = []
     hypotheses = []
-    for name, score in scores.items():
-        reference = trn_text(score["reference"], reference=True)
+    for name in scores:
+        reference = trn_text(results[name]["correct_text"], reference=True)
         for model, entry in results[name]["models"].items():
             utterance_id = f"eval_{len(pairs)}"
             text = entry["text"]

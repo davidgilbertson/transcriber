@@ -1,4 +1,5 @@
 import unittest
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 from border import Border
@@ -21,16 +22,17 @@ class BorderTests(unittest.TestCase):
         self.border = Border(self.root)
 
     def test_show_replaces_old_landscape_bounds_with_portrait(self):
-        old_window = self.border._overlays[0]["win"]
+        old_window = cast(MagicMock, self.border._overlays[0]["win"])
         self.monitors = [(0, 0, 2160, 3840)]
         with patch.object(self.border, "get_active_monitor_index", return_value=0):
             self.border._show("red")
         old_window.destroy.assert_called_once()
         overlay = self.border._overlays[0]
         self.assertEqual(overlay["bounds"], self.monitors[0])
-        overlay["win"].geometry.assert_called_once_with("2160x3840+0+0")
-        overlay["win"].deiconify.assert_called_once()
-        overlay["canvas"].create_rectangle.assert_called_once_with(
+        window = cast(MagicMock, overlay["win"])
+        window.geometry.assert_called_once_with("2160x3840+0+0")
+        window.deiconify.assert_called_once()
+        cast(MagicMock, overlay["canvas"]).create_rectangle.assert_called_once_with(
             16, 16, 2144, 3824, width=32, outline="black"
         )
 
@@ -39,9 +41,10 @@ class BorderTests(unittest.TestCase):
         with patch.object(self.border, "get_active_monitor_index", return_value=1):
             self.border._show("red")
         primary, secondary = self.border._overlays
-        primary["win"].deiconify.assert_not_called()
-        secondary["win"].geometry.assert_called_once_with("3840x2160+-3840+-200")
-        secondary["win"].deiconify.assert_called_once()
+        cast(MagicMock, primary["win"]).deiconify.assert_not_called()
+        window = cast(MagicMock, secondary["win"])
+        window.geometry.assert_called_once_with("3840x2160+-3840+-200")
+        window.deiconify.assert_called_once()
 
     def test_visible_border_refreshes_after_display_change(self):
         with patch.object(self.border, "get_active_monitor_index", return_value=0):
@@ -50,13 +53,13 @@ class BorderTests(unittest.TestCase):
             self.border._poll_monitors()
         overlay = self.border._overlays[0]
         self.assertEqual(overlay["bounds"], self.monitors[0])
-        overlay["canvas"].itemconfig.assert_called_once_with(
+        cast(MagicMock, overlay["canvas"]).itemconfig.assert_called_once_with(
             overlay["rect"], outline="orange"
         )
         self.root.after.assert_called_with(1000, self.border._poll_monitors)
 
     def test_unchanged_layout_reuses_windows_and_hidden_border_stays_hidden(self):
-        original = self.border._overlays[0]["win"]
+        original = cast(MagicMock, self.border._overlays[0]["win"])
         self.assertFalse(self.border._refresh_monitors())
         original.destroy.assert_not_called()
         self.border._hide()

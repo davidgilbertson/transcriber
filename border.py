@@ -1,8 +1,8 @@
 # %%
-import tkinter as tk
-import time
 import sys
-from typing import List, Tuple, Optional
+import time
+import tkinter as tk
+from typing import TypedDict
 
 if sys.platform.startswith("win"):
     import ctypes
@@ -31,6 +31,13 @@ def configure_dpi_awareness():
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 
+class Overlay(TypedDict):
+    win: tk.Toplevel
+    canvas: tk.Canvas
+    rect: int
+    bounds: tuple[int, int, int, int]
+
+
 class Border:
     def __init__(self, root: tk.Tk):
         """
@@ -49,14 +56,14 @@ class Border:
         # Hide the main root window (we only want our overlays)
         root.withdraw()
 
-        self._overlays = []
+        self._overlays: list[Overlay] = []
         self._visible_color = None
         self._refresh_monitors()
         root.after(1000, self._poll_monitors)
 
     def _refresh_monitors(self):
         """Rebuild overlays when monitor positions, sizes, or connections change."""
-        monitors: List[Tuple[int, int, int, int]] = []
+        monitors: list[tuple[int, int, int, int]] = []
 
         if sys.platform.startswith("win"):
             # Enumerate monitors via WinAPI
@@ -117,7 +124,7 @@ class Border:
             self._show(self._visible_color)
         self.root.after(1000, self._poll_monitors)
 
-    def _enumerate_windows_monitors(self) -> List[Tuple[int, int, int, int]]:
+    def _enumerate_windows_monitors(self) -> list[tuple[int, int, int, int]]:
         """Return a list of (left, top, width, height) for each Windows monitor."""
         if not sys.platform.startswith("win"):
             return []
@@ -130,7 +137,7 @@ class Border:
             wintypes.LPARAM,
         )
 
-        monitors: List[Tuple[int, int, int, int]] = []
+        monitors: list[tuple[int, int, int, int]] = []
 
         def _callback(hMonitor, hdcMonitor, lprcMonitor, dwData):
             info = MONITORINFO()
@@ -176,7 +183,7 @@ class Border:
             item["win"].withdraw()
         # self.root.update()
 
-    def get_active_monitor_index(self) -> Optional[int]:
+    def get_active_monitor_index(self) -> int | None:
         """Return the index of the monitor containing the foreground window.
 
         Windows-only. Returns 0 on non-Windows or when detection fails.
@@ -224,7 +231,7 @@ class Border:
                     return idx
 
             return 0 if self._overlays else None
-        except Exception:
+        except Exception:  # noqa: BLE001
             return 0 if self._overlays else None
 
     # def destroy(self):

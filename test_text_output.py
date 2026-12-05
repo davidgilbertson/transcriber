@@ -29,12 +29,16 @@ class TextOutputTests(unittest.TestCase):
         events = []
         windows = iter([101, 202])
         self.gui.GetForegroundWindow.side_effect = lambda: next(windows)
+
         def window_title(window):
             events.append(("capture", window))
             return "AVD Desktop - Remote" if window == 101 else "New destination"
+
         self.gui.GetWindowText.side_effect = window_title
         self.sleep.side_effect = lambda seconds: events.append("delay")
-        self.keyboard.press_and_release.side_effect = lambda keys: events.append("paste")
+        self.keyboard.press_and_release.side_effect = lambda keys: events.append(
+            "paste"
+        )
         result = paste_text("Work done", 999)
         self.sleep.assert_called_once_with(0.1)
         self.assertEqual(events, [("capture", 101), "delay", ("capture", 202), "paste"])

@@ -1,17 +1,15 @@
 import sys
 import time
-from typing import Optional
+from contextlib import suppress
 
 # ---------------------------------------------------------------------------
 # Windows backend (COM/pycaw)
 # ---------------------------------------------------------------------------
 if sys.platform.startswith("win"):
-    from ctypes import POINTER
-
     import pythoncom
-    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+    from pycaw.pycaw import AudioUtilities
 
-    def _get_endpoint() -> POINTER(IAudioEndpointVolume):
+    def _get_endpoint():
         """Return **IAudioEndpointVolume** for the current default output."""
         pythoncom.CoInitialize()
         device = AudioUtilities.GetSpeakers()
@@ -23,10 +21,9 @@ if sys.platform.startswith("win"):
         try:
             return ep.GetMasterVolumeLevelScalar() * 100.0
         finally:
-            try:
+            # Releasing the endpoint is best effort. Always uninitialize COM.
+            with suppress(Exception):
                 ep.Release()
-            except Exception:
-                pass
             pythoncom.CoUninitialize()
 
     def set_level(percent: float) -> None:
@@ -36,10 +33,8 @@ if sys.platform.startswith("win"):
             scalar = max(0.0, min(100.0, percent)) / 100.0
             ep.SetMasterVolumeLevelScalar(scalar, None)
         finally:
-            try:
+            with suppress(Exception):
                 ep.Release()
-            except Exception:
-                pass
             pythoncom.CoUninitialize()
 
 
@@ -83,13 +78,12 @@ else:
 
     def set_level(_percent: float) -> None:
         """No‑op on unsupported platforms."""
-        pass
 
 
 # ---------------------------------------------------------------------------
 # Common helpers – duck / restore
 # ---------------------------------------------------------------------------
-_prev_level: Optional[float] = None
+_prev_level: float | None = None
 
 
 def duck(factor: float = 0.3) -> None:
