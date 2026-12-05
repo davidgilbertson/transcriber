@@ -8,13 +8,35 @@ if sys.platform.startswith("win"):
     import ctypes
     from ctypes import wintypes
 
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    user32 = ctypes.windll.user32
+    # ctypes defaults to a 32-bit integer return, which can truncate Windows handles.
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+
+
+def configure_dpi_awareness():
+    # This must happen before creating the Tk root, not during monitor enumeration.
+    if sys.platform.startswith("win"):
+        ctypes.windll.user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
 
 class Border:
     def __init__(self, root: tk.Tk):
         """
         Initialize a border indicator overlay using the provided Tk root.
 
-        Windows: shows the border on all detected monitors.
+        Windows: shows the border on the foreground window's monitor.
         Other OS: shows the border on the primary screen only.
 
         Parameters:
@@ -23,12 +45,17 @@ class Border:
         self.root = root
         self.thickness = 32
         self.alpha = 0.5
-        transparent_color = "magenta"
 
         # Hide the main root window (we only want our overlays)
         root.withdraw()
 
-        # Determine monitor rectangles: list of (left, top, width, height)
+        self._overlays = []
+        self._visible_color = None
+        self._refresh_monitors()
+        root.after(1000, self._poll_monitors)
+
+    def _refresh_monitors(self):
+        """Rebuild overlays when monitor positions, sizes, or connections change."""
         monitors: List[Tuple[int, int, int, int]] = []
 
         if sys.platform.startswith("win"):
@@ -36,14 +63,19 @@ class Border:
             monitors = self._enumerate_windows_monitors()
         if not monitors:
             # Fallback: single monitor using Tk's primary screen
-            width = root.winfo_screenwidth()
-            height = root.winfo_screenheight()
+            width = self.root.winfo_screenwidth()
+            height = self.root.winfo_screenheight()
             monitors = [(0, 0, width, height)]
 
-        # Create one overlay per monitor
-        self._overlays = []  # list of dicts: {win, canvas, rect, bounds}
+        if monitors == [item["bounds"] for item in self._overlays]:
+            return False
+
+        for item in self._overlays:
+            item["win"].destroy()
+        self._overlays = []
+        transparent_color = "magenta"
         for left, top, width, height in monitors:
-            win = tk.Toplevel(root)
+            win = tk.Toplevel(self.root)
             win.overrideredirect(True)
             win.attributes("-topmost", True)
             win.attributes("-alpha", self.alpha)
@@ -78,45 +110,24 @@ class Border:
                     "bounds": (left, top, width, height),
                 }
             )
+        return True
+
+    def _poll_monitors(self):
+        if self._visible_color is not None and self._refresh_monitors():
+            self._show(self._visible_color)
+        self.root.after(1000, self._poll_monitors)
 
     def _enumerate_windows_monitors(self) -> List[Tuple[int, int, int, int]]:
         """Return a list of (left, top, width, height) for each Windows monitor."""
         if not sys.platform.startswith("win"):
             return []
 
-        user32 = ctypes.windll.user32
-        # Ensure coordinates reflect actual pixels per-monitor when possible
-        try:
-            # Make the process per-monitor DPI aware (best effort)
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            try:
-                user32.SetProcessDPIAware()
-            except Exception:
-                pass
-
-        class RECT(ctypes.Structure):
-            _fields_ = [
-                ("left", ctypes.c_long),
-                ("top", ctypes.c_long),
-                ("right", ctypes.c_long),
-                ("bottom", ctypes.c_long),
-            ]
-
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", ctypes.c_ulong),
-                ("rcMonitor", RECT),
-                ("rcWork", RECT),
-                ("dwFlags", ctypes.c_ulong),
-            ]
-
         MonitorEnumProc = ctypes.WINFUNCTYPE(
             ctypes.c_int,
             ctypes.c_void_p,
             ctypes.c_void_p,
-            ctypes.POINTER(RECT),
-            ctypes.c_longlong,
+            ctypes.POINTER(wintypes.RECT),
+            wintypes.LPARAM,
         )
 
         monitors: List[Tuple[int, int, int, int]] = []
@@ -142,6 +153,8 @@ class Border:
         self.root.after(0, self._show, color)
 
     def _show(self, color: str):
+        self._refresh_monitors()
+        self._visible_color = color
         monitor_index = self.get_active_monitor_index()
         for index, item in enumerate(self._overlays):
             item["canvas"].itemconfig(item["rect"], outline=color)
@@ -158,6 +171,7 @@ class Border:
         self.root.after(0, self._hide)
 
     def _hide(self):
+        self._visible_color = None
         for item in self._overlays:
             item["win"].withdraw()
         # self.root.update()
@@ -172,23 +186,6 @@ class Border:
 
         try:
             user32 = ctypes.windll.user32
-
-            # Structures local to this function (duplicated to avoid refactoring)
-            class RECT(ctypes.Structure):
-                _fields_ = [
-                    ("left", ctypes.c_long),
-                    ("top", ctypes.c_long),
-                    ("right", ctypes.c_long),
-                    ("bottom", ctypes.c_long),
-                ]
-
-            class MONITORINFO(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", ctypes.c_ulong),
-                    ("rcMonitor", RECT),
-                    ("rcWork", RECT),
-                    ("dwFlags", ctypes.c_ulong),
-                ]
 
             hwnd = user32.GetForegroundWindow()
             if not hwnd:
@@ -238,6 +235,7 @@ class Border:
 
 if __name__ == "__main__":
     # 1. Create the Tk root (no mainloop yet)
+    configure_dpi_awareness()
     root = tk.Tk()
 
     # 2. Instantiate our indicator

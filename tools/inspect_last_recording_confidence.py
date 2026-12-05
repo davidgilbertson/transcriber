@@ -7,7 +7,7 @@ from openai import OpenAI
 from utils import load_transcription_prompt
 
 
-load_dotenv()
+load_dotenv(override=True)
 
 project_dir = Path(__file__).parent.parent
 config = tomllib.loads((project_dir / "config.toml").read_text())

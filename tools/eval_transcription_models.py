@@ -12,9 +12,10 @@ from openai import OpenAI
 from recorder import Recorder
 from tools.stt import Model, speech_to_text
 from tools.eval_results import save_results, seed_correct_text
+from tools.score_evals import score_results
 
 
-ADD_LAST_RECORDING_ON_START = True
+ADD_LAST_RECORDING_ON_START = False
 
 MODELS: list[Model] = [
     "gpt-transcribe",
@@ -27,7 +28,9 @@ MODELS: list[Model] = [
     "mai-transcribe-2",
     "muse-voice-transcribe-1.0",
     "grok-voice-transcribe-2.0",
+    "voxtral-small-transcribe-3-0",
     # "universal-3-5-pro",
+    "assemblyai-stt-3-7",
     # "scribe_v2",
     # "stt-async-v4",
     # "chirp_3",
@@ -122,6 +125,7 @@ def run_evals():
         seed_correct_text(run, MODELS)
     save_results(RESULTS_PATH, results)
     print(f"Saved to {RESULTS_PATH}")
+    score_results(RESULTS_PATH)
     print(VIEWER_URL)
 
 

@@ -24,7 +24,7 @@ def text_literal(text: str) -> str:
 
 
 def save_results(path: Path, results: dict):
-    lines = ["# Edit correct_text, save, then refresh tools/evals.html.", ""]
+    lines = ["# After editing correct_text, run uv run python -m tools.score_evals, then refresh the viewer.", ""]
     for name, run in results.items():
         key = json.dumps(name)
         lines.append(f"[{key}]")

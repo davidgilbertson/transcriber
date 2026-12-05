@@ -2,6 +2,7 @@
 import gc
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -14,14 +15,14 @@ from pathlib import Path
 
 import kb
 from recorder import Recorder
-from border import Border
-import keyboard
+from border import Border, configure_dpi_awareness
+from text_output import paste_text
 from openai import OpenAI
 from utils import load_transcription_prompt
 
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 
 def load_config():
@@ -34,6 +35,7 @@ LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 LAST_RECORDING_LOGPROBS_PATH = PRIVATE_DIR / "last_recording_logprobs.txt"
 LOG_PATH = PRIVATE_DIR / "log.jsonl"
 ERROR_LOG_PATH = PRIVATE_DIR / "errors.log"
+LIFECYCLE_LOG_PATH = PRIVATE_DIR / "lifecycle.log"
 CONFIDENCE_WARNING_THRESHOLD = 0.7
 CONFIDENCE_WARNING = "⚠️"
 CONFIDENCE_WARNING_IGNORED_WORDS = (
@@ -114,12 +116,12 @@ def is_confidence_warning_exempt(token_index: int, token: str) -> bool:
 
     token = token.lstrip(" ").lower()
 
-    # TODO:  The model is unsure about hyphenation. Ignore tokens like " -blah".
-
     # Numeric tokens such as "7" are exempt, without assuming punctuation.
     return (
         token in CONFIDENCE_WARNING_IGNORED_WORDS
         or token.endswith(CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS)
+        # The model often has low confidence about hyphenation, e.g. "-built".
+        or token.startswith("-")
         or token.isdigit()
     )
 
@@ -141,7 +143,8 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
 
     # A recording with no speech in it (e.g. a stray hotkey tap) comes back
     # with logprobs=None and text="", so there is nothing to iterate.
-    for token_index, token in enumerate(transcription.logprobs or ()):
+    tokens = transcription.logprobs or ()
+    for token_index, token in enumerate(tokens):
         confidence = math.exp(token.logprob)
         displayed_token = token.token.replace("\r", "\\r").replace("\n", "\\n")
         confidence_bar = "█" * round(20 * confidence)
@@ -151,6 +154,11 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
 
         is_low_confidence = (
             not is_confidence_warning_exempt(token_index, token.token)
+            # Hyphenation uncertainty can also affect the token before "-built".
+            and not (
+                token_index + 1 < len(tokens)
+                and tokens[token_index + 1].token.lstrip(" ").startswith("-")
+            )
             and confidence < CONFIDENCE_WARNING_THRESHOLD
         )
         if is_low_confidence:
@@ -168,10 +176,30 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
     text = ("".join(text_parts) or transcription.text).strip().replace("\n", "⏎")
     if text:
         text = text[0].upper() + text[1:]
+    # The marker can span tokens, some of which may already have a warning.
+    optional_warning = f"(?:{re.escape(CONFIDENCE_WARNING)})?"
+    unclear_pattern = optional_warning.join(
+        re.escape(character) for character in "[unclear]"
+    )
+    text = re.sub(
+        unclear_pattern + optional_warning,
+        lambda match: (
+            match[0]
+            if CONFIDENCE_WARNING in match[0]
+            else match[0] + CONFIDENCE_WARNING
+        ),
+        text,
+    )
     for old, new in replacements:
         text = apply_replacement(text, old, new)
 
     return text, "\n".join(confidence_log_lines)
+
+
+def log_lifecycle(event: str):
+    PRIVATE_DIR.mkdir(exist_ok=True)
+    with LIFECYCLE_LOG_PATH.open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.now().astimezone().isoformat(timespec='seconds')} pid={os.getpid()} {event}\n")
 
 
 def log_error(error: BaseException):
@@ -197,6 +225,8 @@ class Recording:
 class Transcriber:
     def __init__(self, root: tk.Tk):
         self.border = Border(root)
+        # Cache our clipboard owner handle on the Tk thread for transcription workers.
+        self.clipboard_window = root.winfo_id()
         self.rec = Recorder()
         # register_escape and unregister_escape are called both from kb's worker
         # thread and from a transcription thread. Nothing else here is.
@@ -331,7 +361,7 @@ class Transcriber:
 
             # Once we commit to the result, escape is too late to help.
             self.unregister_escape()
-            keyboard.write(text)
+            window_title = paste_text(text, self.clipboard_window)
             LAST_RECORDING_LOGPROBS_PATH.write_text(confidence_log, encoding="utf-8")
 
             wav_bytes.seek(0)
@@ -339,9 +369,11 @@ class Transcriber:
                 audio_length_s = wave_file.getnframes() / wave_file.getframerate()
             log_line = json.dumps(
                 dict(
+                    timestamp=datetime.now().astimezone().isoformat(timespec="seconds"),
                     audio_length_s=audio_length_s,
                     transcribe_time_ms=int((time.perf_counter() - started_at) * 1000),
                     text=text,
+                    window_title=window_title,
                 )
             )
 
@@ -369,8 +401,10 @@ class Transcriber:
 
 
 try:
+    log_lifecycle("startup")
     config = load_config()
     hotkey = config["hotkey"]
+    configure_dpi_awareness()
     root = tk.Tk()
     transcriber = Transcriber(root)
     kb.start()
@@ -378,5 +412,7 @@ try:
 except Exception as error:
     log_error(error)
 finally:
+    # A forced kill cannot run this; a startup without shutdown helps identify it.
+    log_lifecycle("shutdown")
     kb.remove_all_hotkeys()
     kb.stop()

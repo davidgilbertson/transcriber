@@ -12,12 +12,22 @@ p { margin-block: 8px 14px; }
 .run, .summary { margin-bottom: 16px; border: 1px solid #dbe4ee; background: white; }
 .summary { padding: 10px 14px; overflow-x: auto; }
 .cost-note { margin: 8px 0 0; color: #64748b; font-size: 12px; }
+.eval-scatter { display: block; width: 100%; height: 500px; margin-top: 12px; }
+.eval-scatter text { fill: #475569; font-size: 13px; }
+.eval-scatter .scatter-label { fill: #334155; stroke: white; stroke-width: 2.5; stroke-linejoin: round; paint-order: stroke; pointer-events: none; }
+.eval-scatter .scatter-label.excluded { fill: #737373; }
+.scatter-leader { stroke: #94a3b8; stroke-width: 1; pointer-events: none; }
+.scatter-grid { stroke: #e2e8f0; }
+.scatter-note { margin: 0; color: #64748b; text-align: center; font-size: 12px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
 th, td { padding: 7px 10px; border: 1px solid #dbe4ee; text-align: left; }
+.visibility { width: 1px; text-align: center; }
+.visibility input { margin: 0; vertical-align: middle; }
 .metric-column { width: 25%; }
 th, .run-header { background: #eef2f7; }
 .run-header { padding: 10px 14px; overflow-wrap: anywhere; }
 .row { display: grid; grid-template-columns: 290px minmax(0, 1fr); border-top: 1px solid #dbe4ee; }
+.row[hidden] { display: none; }
 .correct { background: #e0f2fe; }
 .meta { padding: 9px 12px; border-right: 1px solid #dbe4ee; overflow-wrap: anywhere; }
 .name { font-weight: 600; }
@@ -35,7 +45,6 @@ th, .run-header { background: #eef2f7; }
 .summary .metric { font-size: 13px; }
 mark { background: #fde68a; color: inherit; }
 del { background: #fee2e2; color: #991b1b; }
-mark.ignored, del.ignored { background: #dbeafe; color: #1e40af; }
 .legend { font-size: 13px; color: #475569; }
 #status.error { color: #991b1b; white-space: pre-wrap; }
 @media (max-width: 600px) {
@@ -43,4 +52,5 @@ mark.ignored, del.ignored { background: #dbeafe; color: #1e40af; }
   .row { grid-template-columns: minmax(0, 1fr); }
   .meta { border-right: 0; }
   .summary table { min-width: 640px; }
+  .eval-scatter { height: 600px; }
 }

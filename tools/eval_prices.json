@@ -6,10 +6,12 @@
   "mai-transcribe-1.5": "$0.36/hr",
   "mai-transcribe-2": "$0.10/hr",
   "universal-3-5-pro": "$0.21/hr",
+  "assemblyai-stt-3-7": "$0.21/hr",
   "scribe_v2": "$0.40/hr",
   "stt-async-v4": "$0.10/hr",
   "chirp_3": "$0.96/hr",
   "gemini-3.5-transcribe": "$0.30/hr",
   "muse-voice-transcribe-1.0": "$0.18/hr",
-  "grok-voice-transcribe-2.0": "$0.10/hr"
+  "grok-voice-transcribe-2.0": "$0.10/hr",
+  "voxtral-small-transcribe-3-0": "$0.24/hr"
 }

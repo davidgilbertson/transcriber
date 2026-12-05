@@ -16,7 +16,7 @@ from google.genai import types
 from openai import OpenAI
 from utils import load_transcription_prompt
 
-load_dotenv()
+load_dotenv(override=True)
 
 Model = Literal[
     "gpt-transcribe",
@@ -26,6 +26,7 @@ Model = Literal[
     "mai-transcribe-1.5",
     "mai-transcribe-2",
     "universal-3-5-pro",
+    "assemblyai-stt-3-7",
     "scribe_v2",
     "stt-async-v4",
     "chirp_3",
@@ -33,6 +34,7 @@ Model = Literal[
     "gemini-3.5-transcribe",
     "muse-voice-transcribe-1.0",
     "grok-voice-transcribe-2.0",
+    "voxtral-small-transcribe-3-0",
 ]
 
 
@@ -149,7 +151,9 @@ def elevenlabs_stt(wav_bytes: io.BytesIO, model: Literal["scribe_v2"]) -> str:
     return payload["text"]
 
 
-def assemblyai_stt(wav_bytes: io.BytesIO, model: Literal["universal-3-5-pro"]) -> str:
+def assemblyai_stt(
+    wav_bytes: io.BytesIO, model: Literal["universal-3-5-pro", "assemblyai-stt-3-7"]
+) -> str:
     api_key = os.environ["ASSEMBLYAI_API_KEY"]
     headers = {"Authorization": api_key}
 
@@ -415,6 +419,40 @@ def xai_stt(wav_bytes: io.BytesIO, model: Literal["grok-voice-transcribe-2.0"]) 
     return payload["text"]
 
 
+def mistral_stt(
+    wav_bytes: io.BytesIO, model: Literal["voxtral-small-transcribe-3-0"]
+) -> str:
+    api_key = os.environ["MISTRAL_API_KEY"]
+    boundary = f"----transcriber-{uuid.uuid4().hex}"
+    parts = []
+    for name, value in [("model", model), ("language", "en")]:
+        parts += [
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
+            value.encode(),
+            b"\r\n",
+        ]
+    parts += [
+        f"--{boundary}\r\n".encode(),
+        b'Content-Disposition: form-data; name="file"; filename="audio.wav"\r\n',
+        b"Content-Type: audio/wav\r\n\r\n",
+        wav_bytes.getvalue(),
+        b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    req = request.Request(
+        url="https://api.mistral.ai/v1/audio/transcriptions",
+        data=b"".join(parts),
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    with request.urlopen(req) as response:
+        return json.loads(response.read())["text"]
+
+
 def speech_to_text(
     wav_bytes: io.BytesIO,
     model: Model = "gpt-4o-mini-transcribe-2025-12-15",
@@ -423,7 +461,7 @@ def speech_to_text(
         text = openai_stt(wav_bytes, model)
     elif model.startswith("mai-"):
         text = microsoft_stt(wav_bytes, model)
-    elif model.startswith("universal-"):
+    elif model in ("universal-3-5-pro", "assemblyai-stt-3-7"):
         text = assemblyai_stt(wav_bytes, model)
     elif model.startswith("scribe"):
         text = elevenlabs_stt(wav_bytes, model)
@@ -437,6 +475,8 @@ def speech_to_text(
         text = meta_stt(wav_bytes, model)
     elif model.startswith("grok"):
         text = xai_stt(wav_bytes, model)
+    elif model.startswith("voxtral"):
+        text = mistral_stt(wav_bytes, model)
     else:
         text = google_stt(wav_bytes, model)
 

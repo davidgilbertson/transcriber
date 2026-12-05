@@ -33,7 +33,13 @@ uv sync
 
 On Windows, run `run_transcriber.bat`. Re-running it acts like a restart.
 
+The launcher stops the previous copy and asks Windows to start the new copy independently, so closing Codex does not stop Transcriber. Startup and normal shutdown records, with timestamps and process IDs, are written to `.private/lifecycle.log`. A forced stop does not write a shutdown record.
+
 `transcriber.py` is the application: it records first, then sends the completed audio to a speech-to-text model. Once running, press the defined shortcut to start recording. Press it again to stop recording. The transcribed text will be inserted at the cursor position.
+
+Each transcription is copied to the clipboard and pasted with Ctrl+V into the active window. This replaces the clipboard contents.
+
+`.private/log.jsonl` keeps the last 500 transcriptions. New entries include `window_title`, the foreground window title when Ctrl+V is sent. The existing `timestamp` is unchanged. Older entries may lack a window title. Cancelled transcriptions are not logged.
 
 ## Behaviour
 
@@ -101,7 +107,7 @@ Escape landing in the moment between the response arriving and the text being ty
 
 ## Repository layout
 
-- The top level is the running application: `transcriber.py` plus the modules it imports (`kb.py`, `recorder.py`, `border.py`, `volume.py`, `utils.py`) and `config.toml`.
+- The top level is the running application: `transcriber.py` plus the modules it imports (`kb.py`, `recorder.py`, `border.py`, `volume.py`, `utils.py`, `text_output.py`) and `config.toml`.
 - `tools/` holds scripts run by hand, such as comparing speech-to-text providers or inspecting per-token confidence. They import from the repository root, so run them as a module from the root: `uv run python -m tools.eval_transcription_models`.
 - `archive/` holds unmaintained code kept for reference, including the macOS port and the realtime streaming experiments. These are not runnable in place.
 
@@ -121,23 +127,34 @@ To provide a custom transcription prompt, add it as plain text in `.private/tran
 
 # Evals
 
-Run `uv run python -m tools.eval_transcription_models` to add the latest dictation to `.private/evals/` and run each model in `MODELS` against any recordings it hasn't transcribed yet. In an interactive Python session, `start()` records a fresh sample; pressing Enter adds it and runs the evals.
+Voxtral Small Transcribe 3 needs `MISTRAL_API_KEY` in `.env`, available from [Mistral Studio](https://console.mistral.ai/). It uses the file transcription API with English selected. No additional SDK is needed.
+
+Run `uv run python -m tools.eval_transcription_models` to fill missing transcriptions and score the cached results with NIST SCTK. In an interactive Python session, `start()` records a fresh sample. Press Enter to add it and run the evals.
 
 Open [the eval viewer](http://localhost:22222/dev/transcriber/tools/evals.html) through the existing Cockpit static server, which allows dot-files under `/dev`. The static HTML, CSS, JavaScript, browser libraries and `eval_prices.json` are in `tools/`. Recordings and results stay in `.private/`, excluded from Git.
 
 Results are cached per recording and model in `.private/eval_results.toml`. Each recording has a `correct_text` field, initially copied from the first successful model in `MODELS`. Later runs preserve it, including an intentionally empty answer. All cached models are displayed, even if removed from `MODELS` later.
 
-If that reference is wrong, edit only its `correct_text`, save, and refresh the viewer. No Python run or API calls are needed. Normal quotes, apostrophes, backslashes and newlines need no escaping inside the triple-single-quote delimiters:
+To revise a reference, use the WAV filename shown beside its number to find its `correct_text` in `.private/eval_results.toml`. Save the edit, run `uv run python -m tools.score_evals`, and refresh the viewer. Rescoring uses cached text and makes no API calls. Normal quotes, apostrophes, backslashes and newlines need no escaping inside the triple-single-quote delimiters.
 
 ```toml
-["2026-09-18_15-30-19.wav"]
+["2026-09-23_07-54-05.wav"]
 correct_text = '''
-He said "it's fine".'''
+Remove the { try / Try } { sounds / Sounds } button from the UI.'''
 ```
 
-Keep the closing delimiter immediately after the sentence to avoid adding a trailing newline. The unusual case of three consecutive apostrophes requires a TOML basic string instead. Yellow highlights show added/changed text, and red strikethrough shows words missing from the model output, when those differences contribute to WER. Blue highlights and blue strikethrough show differences ignored by the scorer, including acceptable sentence-boundary capitalization variants and most punctuation. Colors follow the scorer's minimum-error word alignment; a word replacement counts once even though both the removed and replacement text are highlighted. Prices are descriptive estimates carried over from the previous viewer; edit `tools/eval_prices.json` to update them.
+Use `electricity[,]` for an optional comma, `{ six / 6 }` for two word forms, and `{ it, then / it. Then }` when punctuation and capitalization change together. Keep the expected punctuation at the end of a sentence. SCTK compares whitespace-separated words, including attached punctuation, with case sensitivity. Yellow highlights show inserted or substituted words, and red strikethrough shows missing or replaced words. A substitution counts once. The summary pools errors and reference words across each model's scored recordings. Compare model averages over the same recordings. Edit `tools/eval_prices.json` to update the displayed prices.
 
-Scores count the minimum word insertions, deletions and substitutions against `correct_text`, counting capitalization differences but ignoring most punctuation (apostrophes within words are retained). The one case exception is an initial-letter capitalization change when the preceding comma/semicolon becomes a period/question mark, or vice versa; the rest of the word must match exactly. The first word remains case-sensitive. Each recording shows its word-error count. The summary pools errors and reference words across that model's available recordings, showing errors per 100 words; lower is better, zero is perfect, and extra invented words can push it above 100. No curve is applied, so a score stays comparable as other models are added. Models with no reference words show a dash. Compare aggregates over the same recordings; any uncorrected reference still favours the model that supplied it. Scores are recalculated on refresh.
+## SCTK setup
+
+Use `sclite` on `PATH` or extract Ubuntu's SCTK package into `.private/sctk/` under the project. In the Ubuntu WSL distribution, run these commands from the repo root.
+
+```sh
+mkdir -p .private/sctk
+cd .private/sctk
+apt-get download sctk
+dpkg-deb -x sctk_*.deb .
+```
 
 # Building an executable
 
