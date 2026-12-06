@@ -5,7 +5,7 @@ restart:
 
 check:
     uv run --locked ruff check
-    uv run --locked black --check .
+    uv run --locked ruff format --check
     uv run --locked ty check --exclude archive
     uv run --locked python -m unittest discover
     uv run --locked python -m unittest discover -s tools
