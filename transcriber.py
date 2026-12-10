@@ -22,8 +22,6 @@ from recorder import Recorder
 from text_output import paste_text
 from utils import load_transcription_prompt
 
-load_dotenv(override=True)
-
 
 def load_config():
     return tomllib.loads(Path(__file__).with_name("config.toml").read_text())
@@ -41,6 +39,7 @@ CONFIDENCE_WARNING = "⚠️"
 CONFIDENCE_WARNING_IGNORED_WORDS = (
     "ok",  # The model often dithers between "ok" and "okay".
     "or",  # Often correct despite a low confidence score.
+    "and",
     "everett",  # A name the model is unsure of, but usually gets right.
     "colour",
     "colours",
@@ -396,19 +395,21 @@ class Transcriber:
                 self.border.hide()
 
 
-try:
-    log_lifecycle("startup")
-    config = load_config()
-    hotkey = config["hotkey"]
-    configure_dpi_awareness()
-    root = tk.Tk()
-    transcriber = Transcriber(root)
-    kb.start()
-    root.mainloop()
-except Exception as error:  # noqa: BLE001
-    log_error(error)
-finally:
-    # A forced kill cannot run this; a startup without shutdown helps identify it.
-    log_lifecycle("shutdown")
-    kb.remove_all_hotkeys()
-    kb.stop()
+if __name__ == "__main__":
+    load_dotenv(override=True)
+    try:
+        log_lifecycle("startup")
+        config = load_config()
+        hotkey = config["hotkey"]
+        configure_dpi_awareness()
+        root = tk.Tk()
+        transcriber = Transcriber(root)
+        kb.start()
+        root.mainloop()
+    except Exception as error:  # noqa: BLE001
+        log_error(error)
+    finally:
+        # A forced kill cannot run this; a startup without shutdown helps identify it.
+        log_lifecycle("shutdown")
+        kb.remove_all_hotkeys()
+        kb.stop()
