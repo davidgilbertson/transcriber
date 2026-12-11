@@ -17,3 +17,41 @@ class ConfidenceWarningTests(unittest.TestCase):
                 )
                 text, _ = process_transcription(transcription, ())
                 self.assertEqual(text, f"Now{conjunction} then{CONFIDENCE_WARNING}")
+
+    def test_units_are_exempt_even_when_split_across_tokens(self):
+        for unit_tokens in (
+            (" kilomet", "re"),
+            (" metre",),
+            (" Kilomet", "res"),
+            (" kilometer", "s"),
+            (" meter",),
+        ):
+            with self.subTest(unit_tokens=unit_tokens):
+                transcription = SimpleNamespace(
+                    logprobs=[
+                        SimpleNamespace(token="one", logprob=0),
+                        SimpleNamespace(token=" long", logprob=-2),
+                        SimpleNamespace(token=unit_tokens[0], logprob=-2),
+                        *(
+                            SimpleNamespace(token=part, logprob=0)
+                            for part in unit_tokens[1:]
+                        ),
+                        SimpleNamespace(token=" away", logprob=-2),
+                    ]
+                )
+                text, _ = process_transcription(transcription, ())
+                self.assertEqual(
+                    text,
+                    f"One long{CONFIDENCE_WARNING}{''.join(unit_tokens)} away{CONFIDENCE_WARNING}",
+                )
+
+    def test_unit_spelling_inside_another_word_is_not_exempt(self):
+        transcription = SimpleNamespace(
+            logprobs=[
+                SimpleNamespace(token="a", logprob=0),
+                SimpleNamespace(token=" speed", logprob=0),
+                SimpleNamespace(token="ometer", logprob=-2),
+            ]
+        )
+        text, _ = process_transcription(transcription, ())
+        self.assertEqual(text, f"A speedometer{CONFIDENCE_WARNING}")

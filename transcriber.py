@@ -100,6 +100,10 @@ CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS = (
     "iors",
     "iours",
 )
+# The model can split these spellings across tokens, e.g. " kilomet" + "re".
+CONFIDENCE_WARNING_IGNORED_UNITS = re.compile(
+    r"\b(?:kilo)?met(?:re|er)s?\b", re.IGNORECASE
+)
 
 
 def load_replacements():
@@ -143,7 +147,22 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
     # A recording with no speech in it (e.g. a stray hotkey tap) comes back
     # with logprobs=None and text="", so there is nothing to iterate.
     tokens = transcription.logprobs or ()
+    ignored_unit_positions = {
+        position
+        for match in CONFIDENCE_WARNING_IGNORED_UNITS.finditer(
+            "".join(token.token for token in tokens)
+        )
+        for position in range(match.start(), match.end())
+    }
+    token_end = 0
     for token_index, token in enumerate(tokens):
+        word_part_start = token_end + len(token.token) - len(token.token.lstrip())
+        token_end += len(token.token)
+        word_part_end = word_part_start + len(token.token.strip())
+        is_ignored_unit = (
+            word_part_start < word_part_end
+            and ignored_unit_positions.issuperset(range(word_part_start, word_part_end))
+        )
         confidence = math.exp(token.logprob)
         displayed_token = token.token.replace("\r", "\\r").replace("\n", "\\n")
         confidence_bar = "█" * round(20 * confidence)
@@ -153,6 +172,7 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
 
         is_low_confidence = (
             not is_confidence_warning_exempt(token_index, token.token)
+            and not is_ignored_unit
             # Hyphenation uncertainty can also affect the token before "-built".
             and not (
                 token_index + 1 < len(tokens)
