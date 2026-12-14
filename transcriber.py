@@ -10,6 +10,7 @@ import tkinter as tk
 import tomllib
 import traceback
 import wave
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,7 @@ REPLACEMENTS_PATH = PRIVATE_DIR / "replacements.toml"
 LAST_RECORDING_PATH = PRIVATE_DIR / "last_recording.wav"
 LAST_RECORDING_LOGPROBS_PATH = PRIVATE_DIR / "last_recording_logprobs.txt"
 LOG_PATH = PRIVATE_DIR / "log.jsonl"
+WARNING_COUNTS_PATH = PRIVATE_DIR / "warning_counts.json"
 ERROR_LOG_PATH = PRIVATE_DIR / "errors.log"
 LIFECYCLE_LOG_PATH = PRIVATE_DIR / "lifecycle.log"
 CONFIDENCE_WARNING_THRESHOLD = 0.7
@@ -213,6 +215,33 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
         text = apply_replacement(text, old, new)
 
     return text, "\n".join(confidence_log_lines)
+
+
+def log_warning_counts(text: str):
+    if CONFIDENCE_WARNING not in text:
+        return
+
+    # Keep markers inside the match so a split word counts once, even with several warnings.
+    part = rf"(?:\w|{CONFIDENCE_WARNING})+"
+    words = re.findall(rf"{part}(?:[-‑‐'’]{part})*", text)
+    warnings = Counter(
+        word.replace(CONFIDENCE_WARNING, "").casefold()
+        for word in words
+        if CONFIDENCE_WARNING in word
+    )
+    # A standalone marker, e.g. after [unclear], has no associated word.
+    warnings.pop("", None)
+    if not warnings:
+        return
+
+    if WARNING_COUNTS_PATH.exists():
+        warnings.update(json.loads(WARNING_COUNTS_PATH.read_text(encoding="utf-8")))
+    temporary = WARNING_COUNTS_PATH.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(dict(warnings.most_common()), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    temporary.replace(WARNING_COUNTS_PATH)
 
 
 def log_lifecycle(event: str):
@@ -403,6 +432,7 @@ class Transcriber:
             # Log the last recording
             with open(LAST_RECORDING_PATH, "wb") as f:
                 f.write(wav_bytes.getbuffer())
+            log_warning_counts(text)
         except Exception as error:  # noqa: BLE001
             if not recording.cancelled:
                 log_error(error)

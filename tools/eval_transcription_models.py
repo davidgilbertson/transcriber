@@ -14,7 +14,7 @@ from tools.eval_results import save_results, seed_correct_text
 from tools.score_evals import score_results
 from tools.stt import Model, speech_to_text
 
-ADD_LAST_RECORDING_ON_START = False
+ADD_LAST_RECORDING_ON_START = True
 
 MODELS: list[Model] = [
     "gpt-transcribe",

@@ -41,6 +41,8 @@ Each transcription is copied to the clipboard and pasted with Ctrl+V into the ac
 
 `.private/log.jsonl` keeps the last 500 transcriptions. New entries include `window_title`, the foreground window title when Ctrl+V is sent. The existing `timestamp` is unchanged. Older entries may lack a window title. Cancelled transcriptions are not logged.
 
+`.private/warning_counts.json` keeps cumulative counts of words with visible ⚠️ markers after replacements, most frequent first. Each marked word counts once, regardless of case or how many markers it contains. Hyphenated words and contractions stay together.
+
 ## Behaviour
 
 "Press" below means the key going down. The key coming up again does nothing, and is assumed before the next press. The border colour is the only feedback; the microphone being on is exactly when your music is ducked.

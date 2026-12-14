@@ -1,7 +1,26 @@
+import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from transcriber import CONFIDENCE_WARNING, process_transcription
+from transcriber import CONFIDENCE_WARNING, log_warning_counts, process_transcription
+
+
+class WarningCountTests(unittest.TestCase):
+    def test_counts_whole_words_across_transcriptions(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "counts.json"
+            with patch("transcriber.WARNING_COUNTS_PATH", path):
+                log_warning_counts("Fine. [unclear]⚠️")
+                self.assertFalse(path.exists())
+                log_warning_counts("Re⚠️-check⚠️, re-⚠️check! Isn⚠️’t colour⚠️ colour.")
+                log_warning_counts("RE-CHECK⚠️ col⚠️our.")
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8")),
+                {"re-check": 3, "colour": 2, "isn’t": 1},
+            )
 
 
 class ConfidenceWarningTests(unittest.TestCase):
