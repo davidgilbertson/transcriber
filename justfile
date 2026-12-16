@@ -3,6 +3,9 @@ set windows-shell := ["cmd.exe", "/C"]
 restart:
     .\run_transcriber.bat
 
+evals:
+    uv run --locked python -m tools.eval_transcription_models
+
 check:
     uv run --locked ruff check
     uv run --locked ruff format --check

@@ -131,7 +131,7 @@ To provide a custom transcription prompt, add it as plain text in `.private/tran
 
 Voxtral Small Transcribe 3 needs `MISTRAL_API_KEY` in `.env`, available from [Mistral Studio](https://console.mistral.ai/). It uses the file transcription API with English selected. No additional SDK is needed.
 
-Run `uv run python -m tools.eval_transcription_models` to fill missing transcriptions and score the cached results with NIST SCTK. In an interactive Python session, `start()` records a fresh sample. Press Enter to add it and run the evals.
+Run `just evals` to add the last recording, fill missing transcriptions and score the results with NIST SCTK. Running it again skips recordings already added and reuses cached transcriptions. In an interactive Python session, `start()` records a fresh sample. Press Enter to add it and run the evals.
 
 Open [the eval viewer](http://localhost:22222/dev/transcriber/tools/evals.html) through the existing Cockpit static server, which allows dot-files under `/dev`. The static HTML, CSS, JavaScript, browser libraries and `eval_prices.json` are in `tools/`. Recordings and results stay in `.private/`, excluded from Git.
 
