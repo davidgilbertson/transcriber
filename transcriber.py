@@ -42,6 +42,14 @@ CONFIDENCE_WARNING_IGNORED_WORDS = (
     "ok",  # The model often dithers between "ok" and "okay".
     "or",  # Often correct despite a low confidence score.
     "and",
+    "because",
+    "it",
+    "it's",
+    "so",
+    "that",
+    "markdown",
+    "git",
+    "aircon",
     "everett",  # A name the model is unsure of, but usually gets right.
     "colour",
     "colours",
@@ -49,6 +57,14 @@ CONFIDENCE_WARNING_IGNORED_WORDS = (
     "colors",
     "behaviour",
     "centre",
+    "labelled",
+    "labeled",
+    "modelling",
+    "modeling",
+    "recognisable",
+    "recognizable",
+    "multicoloured",
+    "multicolored",
     "dataset",
     "data",
     "set",
@@ -102,10 +118,6 @@ CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS = (
     "iors",
     "iours",
 )
-# The model can split these spellings across tokens, e.g. " kilomet" + "re".
-CONFIDENCE_WARNING_IGNORED_UNITS = re.compile(
-    r"\b(?:kilo)?met(?:re|er)s?\b", re.IGNORECASE
-)
 
 
 def load_replacements():
@@ -114,20 +126,12 @@ def load_replacements():
     return tomllib.loads(REPLACEMENTS_PATH.read_text(encoding="utf-8")).items()
 
 
-def is_confidence_warning_exempt(token_index: int, token: str) -> bool:
-    # The first token is often low confidence but correct.
-    if token_index == 0:
-        return True
-
-    token = token.lstrip(" ").lower()
-
-    # Numeric tokens such as "7" are exempt, without assuming punctuation.
+def is_confidence_warning_exempt(word: str) -> bool:
+    word = word.lower().replace("’", "'")
     return (
-        token in CONFIDENCE_WARNING_IGNORED_WORDS
-        or token.endswith(CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS)
-        # The model often has low confidence about hyphenation, e.g. "-built".
-        or token.startswith("-")
-        or token.isdigit()
+        word in CONFIDENCE_WARNING_IGNORED_WORDS
+        or word.endswith(CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS)
+        or re.fullmatch(r"(?:kilo|centi)?met(?:re|er)s?", word) is not None
     )
 
 
@@ -149,11 +153,12 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
     # A recording with no speech in it (e.g. a stray hotkey tap) comes back
     # with logprobs=None and text="", so there is nothing to iterate.
     tokens = transcription.logprobs or ()
-    ignored_unit_positions = {
+    # Match complete words before checking tokens, e.g. " optim" + "ising".
+    transcript = "".join(token.token for token in tokens)
+    ignored_positions = {
         position
-        for match in CONFIDENCE_WARNING_IGNORED_UNITS.finditer(
-            "".join(token.token for token in tokens)
-        )
+        for match in re.finditer(r"\w+(?:['’]\w+)*", transcript)
+        if is_confidence_warning_exempt(match[0])
         for position in range(match.start(), match.end())
     }
     token_end = 0
@@ -161,9 +166,9 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
         word_part_start = token_end + len(token.token) - len(token.token.lstrip())
         token_end += len(token.token)
         word_part_end = word_part_start + len(token.token.strip())
-        is_ignored_unit = (
+        is_ignored_word_part = (
             word_part_start < word_part_end
-            and ignored_unit_positions.issuperset(range(word_part_start, word_part_end))
+            and ignored_positions.issuperset(range(word_part_start, word_part_end))
         )
         confidence = math.exp(token.logprob)
         displayed_token = token.token.replace("\r", "\\r").replace("\n", "\\n")
@@ -173,8 +178,11 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
         )
 
         is_low_confidence = (
-            not is_confidence_warning_exempt(token_index, token.token)
-            and not is_ignored_unit
+            # The first token is often low confidence but correct.
+            token_index != 0
+            and not is_ignored_word_part
+            and not token.token.lstrip(" ").isdigit()
+            and not token.token.lstrip(" ").startswith("-")
             # Hyphenation uncertainty can also affect the token before "-built".
             and not (
                 token_index + 1 < len(tokens)

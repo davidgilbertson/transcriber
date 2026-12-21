@@ -24,6 +24,57 @@ class WarningCountTests(unittest.TestCase):
 
 
 class ConfidenceWarningTests(unittest.TestCase):
+    def test_reviewed_exceptions_as_whole_and_split_words(self):
+        for word in (
+            "because",
+            "it",
+            "it's",
+            "It’s",
+            "so",
+            "that",
+            "Markdown",
+            "Git",
+            "aircon",
+            "labeled",
+            "labelled",
+            "modeling",
+            "modelling",
+            "recognisable",
+            "recognizable",
+            "multicoloured",
+            "multicolored",
+            "centimetre",
+            "centimeters",
+            "optimising",
+            "optimizing",
+        ):
+            for parts in ((word,), (word[:2], word[2:])):
+                with self.subTest(parts=parts):
+                    transcription = SimpleNamespace(
+                        logprobs=[
+                            SimpleNamespace(token="try ", logprob=0),
+                            *(
+                                SimpleNamespace(token=part, logprob=-2)
+                                for part in parts
+                                if part
+                            ),
+                            SimpleNamespace(token=" again", logprob=-2),
+                        ]
+                    )
+                    text, _ = process_transcription(transcription, ())
+                    self.assertEqual(text, f"Try {word} again{CONFIDENCE_WARNING}")
+
+    def test_exempt_prefix_does_not_hide_a_warning_in_a_longer_word(self):
+        transcription = SimpleNamespace(
+            logprobs=[
+                SimpleNamespace(token="a", logprob=0),
+                SimpleNamespace(token=" git", logprob=-2),
+                SimpleNamespace(token="hub", logprob=0),
+            ]
+        )
+        text, _ = process_transcription(transcription, ())
+        self.assertEqual(text, f"A git{CONFIDENCE_WARNING}hub")
+
     def test_low_confidence_and_is_exempt(self):
         for conjunction in (" and", " And"):
             with self.subTest(conjunction=conjunction):
@@ -37,31 +88,31 @@ class ConfidenceWarningTests(unittest.TestCase):
                 text, _ = process_transcription(transcription, ())
                 self.assertEqual(text, f"Now{conjunction} then{CONFIDENCE_WARNING}")
 
-    def test_units_are_exempt_even_when_split_across_tokens(self):
-        for unit_tokens in (
+    def test_split_exceptions_preserve_neighbouring_warnings(self):
+        for parts in (
             (" kilomet", "re"),
             (" metre",),
             (" Kilomet", "res"),
             (" kilometer", "s"),
             (" meter",),
+            (" centimet", "re"),
+            (" optim", "ising"),
+            (" air", "con"),
         ):
-            with self.subTest(unit_tokens=unit_tokens):
+            with self.subTest(parts=parts):
                 transcription = SimpleNamespace(
                     logprobs=[
                         SimpleNamespace(token="one", logprob=0),
                         SimpleNamespace(token=" long", logprob=-2),
-                        SimpleNamespace(token=unit_tokens[0], logprob=-2),
-                        *(
-                            SimpleNamespace(token=part, logprob=0)
-                            for part in unit_tokens[1:]
-                        ),
+                        SimpleNamespace(token=parts[0], logprob=-2),
+                        *(SimpleNamespace(token=part, logprob=0) for part in parts[1:]),
                         SimpleNamespace(token=" away", logprob=-2),
                     ]
                 )
                 text, _ = process_transcription(transcription, ())
                 self.assertEqual(
                     text,
-                    f"One long{CONFIDENCE_WARNING}{''.join(unit_tokens)} away{CONFIDENCE_WARNING}",
+                    f"One long{CONFIDENCE_WARNING}{''.join(parts)} away{CONFIDENCE_WARNING}",
                 )
 
     def test_unit_spelling_inside_another_word_is_not_exempt(self):
