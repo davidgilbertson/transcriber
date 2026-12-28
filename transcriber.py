@@ -51,20 +51,6 @@ CONFIDENCE_WARNING_IGNORED_WORDS = (
     "git",
     "aircon",
     "everett",  # A name the model is unsure of, but usually gets right.
-    "colour",
-    "colours",
-    "color",
-    "colors",
-    "behaviour",
-    "centre",
-    "labelled",
-    "labeled",
-    "modelling",
-    "modeling",
-    "recognisable",
-    "recognizable",
-    "multicoloured",
-    "multicolored",
     "dataset",
     "data",
     "set",
@@ -90,6 +76,16 @@ CONFIDENCE_WARNING_IGNORED_WORDS = (
     "eighty",
     "ninety",
 )
+# Always exempt both UK and US spellings.
+CONFIDENCE_WARNING_SPELLING_PAIRS = (
+    ("colour", "color"),
+    ("colours", "colors"),
+    ("centre", "center"),
+    ("labelled", "labeled"),
+    ("modelling", "modeling"),
+    ("recognisable", "recognizable"),
+    ("multicoloured", "multicolored"),
+)
 CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS = (
     # -ise
     "ise",
@@ -112,7 +108,7 @@ CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS = (
     "yzes",
     "ysing",
     "yzing",
-    # -ior
+    # Includes behaviour/behavior.
     "ior",
     "iour",
     "iors",
@@ -131,7 +127,8 @@ def is_confidence_warning_exempt(word: str) -> bool:
     return (
         word in CONFIDENCE_WARNING_IGNORED_WORDS
         or word.endswith(CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS)
-        or re.fullmatch(r"(?:kilo|centi)?met(?:re|er)s?", word) is not None
+        or any(word in pair for pair in CONFIDENCE_WARNING_SPELLING_PAIRS)
+        or re.fullmatch(r"(?:kilo|centi|milli)?met(?:re|er)s?", word) is not None
     )
 
 
