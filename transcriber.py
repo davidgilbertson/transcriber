@@ -20,6 +20,7 @@ from openai import OpenAI, omit
 import kb
 from border import Border, configure_dpi_awareness
 from recorder import Recorder
+from spelling import is_spelling_variant, use_uk_spelling
 from text_output import paste_text
 from utils import load_transcription_prompt
 
@@ -76,16 +77,6 @@ CONFIDENCE_WARNING_IGNORED_WORDS = (
     "eighty",
     "ninety",
 )
-# Always exempt both UK and US spellings.
-CONFIDENCE_WARNING_SPELLING_PAIRS = (
-    ("colour", "color"),
-    ("colours", "colors"),
-    ("centre", "center"),
-    ("labelled", "labeled"),
-    ("modelling", "modeling"),
-    ("recognisable", "recognizable"),
-    ("multicoloured", "multicolored"),
-)
 CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS = (
     # -ise
     "ise",
@@ -127,8 +118,7 @@ def is_confidence_warning_exempt(word: str) -> bool:
     return (
         word in CONFIDENCE_WARNING_IGNORED_WORDS
         or word.endswith(CONFIDENCE_WARNING_IGNORED_WORD_ENDINGS)
-        or any(word in pair for pair in CONFIDENCE_WARNING_SPELLING_PAIRS)
-        or re.fullmatch(r"(?:kilo|centi|milli)?met(?:re|er)s?", word) is not None
+        or is_spelling_variant(word)
     )
 
 
@@ -141,7 +131,9 @@ def apply_replacement(text: str, old: str, new: str) -> str:
     return re.sub(pattern + optional_warning, lambda _: new, text)
 
 
-def process_transcription(transcription, replacements) -> tuple[str, str]:
+def process_transcription(
+    transcription, replacements, spelling: str
+) -> tuple[str, str]:
     text_parts = []
     confidence_log_lines = []
     low_confidence_run = False
@@ -218,6 +210,11 @@ def process_transcription(transcription, replacements) -> tuple[str, str]:
     )
     for old, new in replacements:
         text = apply_replacement(text, old, new)
+
+    if spelling == "uk":
+        text = use_uk_spelling(text)
+    elif spelling != "original":
+        raise ValueError(f"Unknown spelling setting: {spelling}")
 
     return text, "\n".join(confidence_log_lines)
 
@@ -402,7 +399,9 @@ class Transcriber:
                 prompt=omit if transcription_prompt is None else transcription_prompt,
             )
 
-            text, confidence_log = process_transcription(transcription, replacements)
+            text, confidence_log = process_transcription(
+                transcription, replacements, config["spelling"]
+            )
 
             # Nothing from a cancelled recording becomes visible or persistent.
             if recording.cancelled:

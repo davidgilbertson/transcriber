@@ -109,9 +109,13 @@ Escape landing in the moment between the response arriving and the text being ty
 
 ## Repository layout
 
-- The top level is the running application: `transcriber.py` plus the modules it imports (`kb.py`, `recorder.py`, `border.py`, `volume.py`, `utils.py`, `text_output.py`) and `config.toml`.
+- The top level is the running application: `transcriber.py` plus the modules it imports (`kb.py`, `recorder.py`, `border.py`, `volume.py`, `utils.py`, `text_output.py`, `spelling.py`) and `config.toml`.
 - `tools/` holds scripts run by hand, such as comparing speech-to-text providers or inspecting per-token confidence. They import from the repository root, so run them as a module from the root: `uv run python -m tools.eval_transcription_models`.
 - `archive/` holds unmaintained code kept for reference, including the macOS port and the realtime streaming experiments. These are not runnable in place.
+
+## Spelling
+
+In `config.toml`, `spelling = "uk"` converts common US spellings after text replacements. Set it to `"original"` to keep the spelling unchanged. Edits apply from the next transcription. Both settings suppress confidence warnings for known US and UK variants from [Breame](https://pypi.org/project/breame/). Conversion uses a conservative subset of those pairs, so `traveling` becomes `travelling` while context-dependent words like `meter` and `program` stay unchanged.
 
 ## Text replacements
 

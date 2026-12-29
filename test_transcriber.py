@@ -35,6 +35,11 @@ class ConfidenceWarningTests(unittest.TestCase):
             "Markdown",
             "Git",
             "aircon",
+            "traveling",
+            "travelling",
+            "traveler's",
+            "practice",
+            "practise",
             "centre",
             "center",
             "behaviour",
@@ -73,7 +78,7 @@ class ConfidenceWarningTests(unittest.TestCase):
                             SimpleNamespace(token=" again", logprob=-2),
                         ]
                     )
-                    text, _ = process_transcription(transcription, ())
+                    text, _ = process_transcription(transcription, (), "original")
                     self.assertEqual(text, f"Try {word} again{CONFIDENCE_WARNING}")
 
     def test_exempt_prefix_does_not_hide_a_warning_in_a_longer_word(self):
@@ -84,7 +89,7 @@ class ConfidenceWarningTests(unittest.TestCase):
                 SimpleNamespace(token="hub", logprob=0),
             ]
         )
-        text, _ = process_transcription(transcription, ())
+        text, _ = process_transcription(transcription, (), "original")
         self.assertEqual(text, f"A git{CONFIDENCE_WARNING}hub")
 
     def test_low_confidence_and_is_exempt(self):
@@ -97,7 +102,7 @@ class ConfidenceWarningTests(unittest.TestCase):
                         SimpleNamespace(token=" then", logprob=-2),
                     ]
                 )
-                text, _ = process_transcription(transcription, ())
+                text, _ = process_transcription(transcription, (), "original")
                 self.assertEqual(text, f"Now{conjunction} then{CONFIDENCE_WARNING}")
 
     def test_split_exceptions_preserve_neighbouring_warnings(self):
@@ -123,7 +128,7 @@ class ConfidenceWarningTests(unittest.TestCase):
                         SimpleNamespace(token=" away", logprob=-2),
                     ]
                 )
-                text, _ = process_transcription(transcription, ())
+                text, _ = process_transcription(transcription, (), "original")
                 self.assertEqual(
                     text,
                     f"One long{CONFIDENCE_WARNING}{''.join(parts)} away{CONFIDENCE_WARNING}",
@@ -137,5 +142,37 @@ class ConfidenceWarningTests(unittest.TestCase):
                 SimpleNamespace(token="ometer", logprob=-2),
             ]
         )
-        text, _ = process_transcription(transcription, ())
+        text, _ = process_transcription(transcription, (), "original")
         self.assertEqual(text, f"A speedometer{CONFIDENCE_WARNING}")
+
+
+class SpellingTests(unittest.TestCase):
+    def test_split_variant_and_adjacent_warning(self):
+        transcription = SimpleNamespace(
+            logprobs=[
+                SimpleNamespace(token="try", logprob=0),
+                SimpleNamespace(token=" travel", logprob=-2),
+                SimpleNamespace(token="ing", logprob=-2),
+                SimpleNamespace(token=" tomorrow", logprob=-2),
+            ]
+        )
+        text, log = process_transcription(transcription, (), "uk")
+        self.assertEqual(text, f"Try travelling tomorrow{CONFIDENCE_WARNING}")
+        self.assertIn(" travel", log)
+
+    def test_uk_spelling_after_replacements_without_logprobs(self):
+        transcription = SimpleNamespace(
+            logprobs=None,
+            text="traveling to HQ with a traveler's FAVORITE color-coded analyzer.",
+        )
+        text, _ = process_transcription(transcription, [("HQ", "the center")], "uk")
+        self.assertEqual(
+            text,
+            "Travelling to the centre with a traveller's FAVOURITE colour-coded analyser.",
+        )
+
+    def test_leave_ambiguous_words_and_identifiers_alone(self):
+        sentence = "Check the meter, filter, connection, program, disk, license, practice, tire and draft. ColorPicker my_color https://example.com/color color@example.com"
+        transcription = SimpleNamespace(logprobs=None, text=sentence)
+        text, _ = process_transcription(transcription, (), "uk")
+        self.assertEqual(text, sentence)

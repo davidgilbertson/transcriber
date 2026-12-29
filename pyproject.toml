@@ -17,6 +17,7 @@ dependencies = [
     "google-cloud-speech>=2.35.0",
     "google-genai>=2.20.0",
     "python-dotenv>=1.2.2",
+    "breame==0.1.2",
 ]
 
 [dependency-groups]
