@@ -286,7 +286,8 @@ class Transcriber:
         self.current: Recording | None = None
         self.escape_registered = False
 
-        kb.add_hotkey(hotkey, self.toggle)
+        for hotkey in load_config()["hotkeys"]:
+            kb.add_hotkey(hotkey, self.toggle)
 
     def toggle(self):
         """Start a recording, or stop and transcribe the one in progress.
@@ -453,8 +454,6 @@ if __name__ == "__main__":
     load_dotenv(override=True)
     try:
         log_lifecycle("startup")
-        config = load_config()
-        hotkey = config["hotkey"]
         configure_dpi_awareness()
         root = tk.Tk()
         transcriber = Transcriber(root)

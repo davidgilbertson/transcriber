@@ -24,6 +24,7 @@ WM_SYSKEYUP: Final = 0x0105
 WM_QUIT: Final = 0x0012
 
 VK_NAMES: dict[str, int] = {
+    "apps": 0x5D,  # Context menu key
     "esc": 0x1B,
     "enter": 0x0D,
     "scrolllock": 0x91,

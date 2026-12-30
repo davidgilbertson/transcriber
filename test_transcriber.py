@@ -3,9 +3,35 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from transcriber import CONFIDENCE_WARNING, log_warning_counts, process_transcription
+import kb
+from transcriber import (
+    CONFIDENCE_WARNING,
+    Transcriber,
+    log_warning_counts,
+    process_transcription,
+)
+
+
+class HotkeyTests(unittest.TestCase):
+    def test_menu_and_scroll_lock_both_toggle_and_are_suppressed(self):
+        self.addCleanup(kb.remove_all_hotkeys)
+        with (
+            patch("transcriber.Border"),
+            patch("transcriber.Recorder"),
+            patch(
+                "transcriber.load_config",
+                return_value=dict(hotkeys=["apps", "scrolllock"]),
+            ),
+            patch.object(Transcriber, "toggle") as toggle,
+        ):
+            Transcriber(Mock())
+            for count, vk in enumerate((0x5D, 0x91), start=1):
+                self.assertTrue(kb.handle_event(vk, down=True))
+                self.assertTrue(kb.handle_event(vk, down=False))
+                kb.wait_for_callbacks()
+                self.assertEqual(toggle.call_count, count)
 
 
 class WarningCountTests(unittest.TestCase):
